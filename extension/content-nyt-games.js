@@ -299,7 +299,9 @@
       const hasConnectionsBot = fullText && /Connections Bot/i.test(fullText);
       const hasResultsPopup = hasShareYourResults || ((hasPerfect || hasCompleted) && hasStreak) || (hasHowTough && hasConnectionsBot);
       if (!fullText || !hasConnections) return false;
-      if (hasResultsPopup && isTextVisibleInDOM('Share Your Results')) return true;
+      // Require at least one results phrase visible (text can be split across nodes, so try several)
+      const resultsVisible = ['Share Your Results', 'Perfect!', 'Current Streak', 'How tough'].some(function (phrase) { return isTextVisibleInDOM(phrase); });
+      if (hasResultsPopup && resultsVisible) return true;
       if (!hasPuzzleNum) return false;  // grid fallback needs puzzle context
       function hasFullConnectionsGrid(text) {
         if (!text || typeof text !== 'string') return false;
@@ -311,6 +313,17 @@
       return shareText != null && hasFullConnectionsGrid(shareText);
     }
     
+    // Spelling Bee: only when results/summary is visible (rank or "You found X words"). Require visible DOM so button disappears when leaving results.
+    if (slug === 'spelling-bee') {
+      if (!body || !/Spelling Bee/i.test(body)) return false;
+      const hasYouFound = /You found \d+ words?/i.test(body);
+      const hasRank = /Genius|Queen Bee|Great|Nice|Good|Solid|Amazing/i.test(body);
+      const hasResults = hasYouFound || hasRank;
+      const resultsVisible = isTextVisibleInDOM('You found') || isTextVisibleInDOM('Queen Bee') || isTextVisibleInDOM('Genius');
+      if (hasResults && resultsVisible) return true;
+      return false;
+    }
+    
     // Check if we can extract share text from DOM
     if (tryGetShareFromDOM()) return true;
     
@@ -319,9 +332,6 @@
     
     // Game-specific completion indicators (more lenient)
     if (!body) return false;
-    
-    // Spelling Bee: "Genius" or "Queen Bee" or score summary
-    if (slug === 'spelling-bee' && (/Genius|Queen Bee|Great|Nice|Good|Solid|Amazing/i.test(body) || /You found \d+ words?/i.test(body))) return true;
     
     // Strands: completion message
     if (slug === 'strands' && /words?/i.test(body) && /Strands/i.test(body)) return true;
@@ -467,7 +477,9 @@
     document.body.appendChild(root);
   }
 
-  /** Show button when game is complete; remove it when completion indicators disappear. */
+  /** Show button when game is complete; remove it when completion indicators disappear.
+   *  Button exists only when: (1) getGameSlug() matches this page, and (2) isGameComplete(slug) is true.
+   *  For Connections: results popup must be open (fullText has "Share Your Results" / "Perfect!" / etc.) and at least one of those phrases must be visible in the DOM. */
   function maybeShowButton() {
     const slug = getGameSlug();
     const root = document.getElementById('geniusness-extension-root');
@@ -519,9 +531,10 @@
     if (document.body) observeBody();
     else document.addEventListener('DOMContentLoaded', observeBody);
 
-    // Connections often hides the results modal (class/style) without removing nodes; re-check periodically so the button disappears when popup is closed.
+    // Connections/Spelling Bee often hide the results (class/style) without removing nodes; re-check periodically so the button disappears when leaving results.
     setInterval(function () {
-      if (getGameSlug() === 'connections' && document.getElementById('geniusness-extension-root')) {
+      const slug = getGameSlug();
+      if ((slug === 'connections' || slug === 'spelling-bee') && document.getElementById('geniusness-extension-root')) {
         maybeShowButton();
       }
     }, 1500);
