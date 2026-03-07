@@ -223,6 +223,47 @@
     return /\/games-static\/keyword-game\//.test(window.location.pathname || '');
   }
 
+  /** True if some element containing the given text is visible (not display:none / visibility:hidden / zero size). */
+  function isTextVisibleInDOM(textToFind) {
+    if (!textToFind || !document.body) return false;
+    try {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.textContent && node.textContent.indexOf(textToFind) !== -1) {
+          let el = node.parentElement;
+          if (!el) continue;
+          const style = window.getComputedStyle ? window.getComputedStyle(el) : {};
+          const display = (style.display || '').toLowerCase();
+          const visibility = (style.visibility || '').toLowerCase();
+          const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { height: 0, width: 0 };
+          if (display !== 'none' && visibility !== 'hidden' && rect.height > 0 && rect.width > 0) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /** Get visible text from this document and same-origin iframes (Connections results are often in an iframe). */
+  function getBodyTextIncludingIframes() {
+    const parts = [];
+    try {
+      if (document.body && document.body.innerText) parts.push(document.body.innerText);
+      const frames = document.querySelectorAll('iframe');
+      for (let i = 0; i < frames.length; i++) {
+        try {
+          const doc = frames[i].contentDocument;
+          if (doc && doc.body && doc.body.innerText) {
+            parts.push(doc.body.innerText);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return parts.join('\n');
+  }
+
   /** Returns true when the page shows a finished game (share text or Keyword time/errors). */
   function isGameComplete(slug) {
     const body = document.body && document.body.innerText;
@@ -245,6 +286,31 @@
       return hasShareLine || hasStatistics || hasEmoji;
     }
     
+    // Connections: complete when the results popup is visible. Results are often inside an iframe, so check main doc + all iframes.
+    if (slug === 'connections') {
+      const fullText = getBodyTextIncludingIframes();
+      const hasConnections = fullText && /Connections/i.test(fullText);
+      const hasPuzzleNum = fullText && /Puzzle\s*#\d+/i.test(fullText);
+      const hasShareYourResults = fullText && /Share Your Results/i.test(fullText);
+      const hasPerfect = fullText && /Perfect!/i.test(fullText);
+      const hasCompleted = fullText && /Completed/i.test(fullText);
+      const hasStreak = fullText && /(Current Streak|Max Streak|Win\s*%)/i.test(fullText);
+      const hasHowTough = fullText && /How tough was today/i.test(fullText);
+      const hasConnectionsBot = fullText && /Connections Bot/i.test(fullText);
+      const hasResultsPopup = hasShareYourResults || ((hasPerfect || hasCompleted) && hasStreak) || (hasHowTough && hasConnectionsBot);
+      if (!fullText || !hasConnections) return false;
+      if (hasResultsPopup && isTextVisibleInDOM('Share Your Results')) return true;
+      if (!hasPuzzleNum) return false;  // grid fallback needs puzzle context
+      function hasFullConnectionsGrid(text) {
+        if (!text || typeof text !== 'string') return false;
+        const y = (text.match(/🟨/g) || []).length, g = (text.match(/🟩/g) || []).length, b = (text.match(/🟦/g) || []).length, p = (text.match(/🟪/g) || []).length;
+        return y >= 4 && g >= 4 && b >= 4 && p >= 4;
+      }
+      if (hasFullConnectionsGrid(fullText)) return true;
+      const shareText = tryGetShareFromDOM();
+      return shareText != null && hasFullConnectionsGrid(shareText);
+    }
+    
     // Check if we can extract share text from DOM
     if (tryGetShareFromDOM()) return true;
     
@@ -253,9 +319,6 @@
     
     // Game-specific completion indicators (more lenient)
     if (!body) return false;
-    
-    // Connections: "Puzzle #" and category groups visible
-    if (slug === 'connections' && /Puzzle\s*#\d+/i.test(body) && /🟨🟩🟦🟪/.test(body)) return true;
     
     // Spelling Bee: "Genius" or "Queen Bee" or score summary
     if (slug === 'spelling-bee' && (/Genius|Queen Bee|Great|Nice|Good|Solid|Amazing/i.test(body) || /You found \d+ words?/i.test(body))) return true;
@@ -345,38 +408,27 @@
     `;
     btn.addEventListener('click', async () => {
       let shareText = null;
-      try {
-        const perm = await navigator.permissions.query({ name: 'clipboard-read' });
-        if (perm.state === 'granted' || perm.state === 'prompt') {
-          try {
-            const clip = await navigator.clipboard.readText();
-            if (clip && looksLikeShareText(clip)) shareText = clip;
-          } catch (_) {}
-        }
-      } catch (_) {}
-      if (!shareText) shareText = tryGetShareFromDOM();
-      // Wordle: if we got stats panel text (no "Wordle N M/6"), try to get score from highlighted distribution row
-      if (slug === 'wordle' && (!shareText || !/Wordle\s+\d+\s+\d\s*\/\s*6/i.test(shareText))) {
-        const wordleScore = tryGetWordleScoreFromDOM();
-        if (wordleScore) shareText = wordleScore;
+      if (slug === 'wordle') {
+        shareText = tryGetWordleScoreFromDOM();
+      } else if (slug === 'keyword') {
+        shareText = tryGetKeywordFromDOM();
+      } else {
+        shareText = tryGetShareFromDOM();
       }
-      // Keyword has no share output; try to grab time + errors from the page
-      if (!shareText && slug === 'keyword') shareText = tryGetKeywordFromDOM();
       if (!shareText) {
         const paste = window.prompt(
           slug === 'keyword'
-            ? 'Paste "Time: X, Errors: Y" (e.g. Time: 11, Errors: 1) or we\'ll try to read it from the page after you click OK.'
-            : 'Paste your puzzle share text here (or click Share on the game first, then try again):'
+            ? 'Couldn\'t read time and errors from the page. Paste "Time: X, Errors: Y" (e.g. Time: 11, Errors: 1):'
+            : 'Couldn\'t read the result from the page. Paste your puzzle share text (from the game\'s Share button) if you have it:'
         );
         const keywordMatch = slug === 'keyword' && paste && (/Time:\s*\d+.*Errors:\s*\d+/i.test(paste) || /^\d+\s*,\s*\d+$/.test(paste.trim()));
         const otherMatch = slug !== 'keyword' && paste && looksLikeShareText(paste);
         if (keywordMatch || otherMatch) shareText = paste;
       }
-      if (!shareText && slug === 'keyword') shareText = tryGetKeywordFromDOM();
       if (!shareText) {
         alert(slug === 'keyword'
-          ? 'Couldn\'t find time and errors on the page. Make sure you\'ve finished the game, then try again. Or paste "Time: 11, Errors: 1" (your numbers).'
-          : "Couldn't get your score from the page. Try this: click the game's Share button first (to copy the result), then click Send to Geniusness again. The extension will read from your clipboard.");
+          ? 'Couldn\'t find time and errors on the page. Make sure you\'ve finished the game and try again.'
+          : "Couldn't get your score from the page. Make sure you've finished the game and the results are visible.");
         return;
       }
       btn.disabled = true;
@@ -462,10 +514,17 @@
         setTimeout(observeBody, 100);
         return;
       }
-      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'aria-hidden'] });
     }
     if (document.body) observeBody();
     else document.addEventListener('DOMContentLoaded', observeBody);
+
+    // Connections often hides the results modal (class/style) without removing nodes; re-check periodically so the button disappears when popup is closed.
+    setInterval(function () {
+      if (getGameSlug() === 'connections' && document.getElementById('geniusness-extension-root')) {
+        maybeShowButton();
+      }
+    }, 1500);
   }
 
   init();
