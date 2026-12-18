@@ -21,6 +21,7 @@ const routes = [
   { path: '/leagues/join', component: LeagueJoin },
   { path: '/leagues/create', component: LeagueStart },
   { path: '/stats', component: Stats },
+  { path: '/stats/:gameId', component: () => import('../views/StatsGame.vue') },
   { path: '/connect-extension', component: ConnectExtension }
 ]
 
@@ -31,9 +32,9 @@ const router = createRouter({
 
 router.beforeEach((to, from, next) => {
   const store = useUserStore();
-  const loggedIn = !!store.user?.id;
+  const loggedIn = !!store.user?.id && !!store.accessToken;
 
-  if ((to.path.startsWith('/leagues') || to.path.startsWith('/games') || to.path === '/' || to.path === '/stats' || to.path === '/connect-extension') && !loggedIn) {
+  if ((to.path.startsWith('/leagues') || to.path.startsWith('/games') || to.path === '/' || to.path.startsWith('/stats') || to.path === '/connect-extension') && !loggedIn) {
     next('/login');
   } else {
     next();

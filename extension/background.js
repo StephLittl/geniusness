@@ -6,6 +6,7 @@ const STORAGE_KEYS = {
   APP_ORIGIN: 'geniusness_app_origin',
   USER_ID: 'geniusness_user_id',
   ACCESS_TOKEN: 'geniusness_access_token',
+  REFRESH_TOKEN: 'geniusness_refresh_token',
 };
 
 async function getStorage() {
@@ -14,18 +15,57 @@ async function getStorage() {
     STORAGE_KEYS.APP_ORIGIN,
     STORAGE_KEYS.USER_ID,
     STORAGE_KEYS.ACCESS_TOKEN,
+    STORAGE_KEYS.REFRESH_TOKEN,
   ]);
   return {
     apiBaseUrl: (result[STORAGE_KEYS.API_BASE_URL] || '').replace(/\/$/, ''),
     appOrigin: (result[STORAGE_KEYS.APP_ORIGIN] || '').replace(/\/$/, ''),
     userId: result[STORAGE_KEYS.USER_ID] || null,
     accessToken: result[STORAGE_KEYS.ACCESS_TOKEN] || null,
+    refreshToken: result[STORAGE_KEYS.REFRESH_TOKEN] || null,
   };
 }
 
-async function getGameIdBySlug(apiBaseUrl, slug) {
-  const url = `${apiBaseUrl}/api/league/games`;
-  const res = await fetch(url);
+const RECONNECT_ERROR = 'Session expired. Open Geniusness and connect the extension again.';
+
+// Calls the API with the stored access token. On 401, refreshes the session once
+// and retries; if that fails, clears the tokens so the user reconnects.
+async function apiFetch(path, options = {}) {
+  const { apiBaseUrl, accessToken, refreshToken } = await getStorage();
+  if (!accessToken) throw new Error(RECONNECT_ERROR);
+
+  const send = (token) =>
+    fetch(`${apiBaseUrl}${path}`, {
+      ...options,
+      headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
+    });
+
+  let res = await send(accessToken);
+  if (res.status !== 401) return res;
+
+  if (refreshToken) {
+    const refreshRes = await fetch(`${apiBaseUrl}/api/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+    if (refreshRes.ok) {
+      const session = await refreshRes.json();
+      await chrome.storage.sync.set({
+        [STORAGE_KEYS.ACCESS_TOKEN]: session.access_token,
+        [STORAGE_KEYS.REFRESH_TOKEN]: session.refresh_token,
+      });
+      res = await send(session.access_token);
+      if (res.status !== 401) return res;
+    }
+  }
+
+  await chrome.storage.sync.remove([STORAGE_KEYS.ACCESS_TOKEN, STORAGE_KEYS.REFRESH_TOKEN]);
+  throw new Error(RECONNECT_ERROR);
+}
+
+async function getGameIdBySlug(slug) {
+  const res = await apiFetch('/api/league/games');
   if (!res.ok) throw new Error('Failed to fetch games list');
   const data = await res.json();
   const games = data.games || [];
@@ -38,8 +78,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const { shareText, gameSlug } = message.payload || {};
     (async () => {
       try {
-        const { apiBaseUrl, userId } = await getStorage();
-        if (!apiBaseUrl || !userId) {
+        const { apiBaseUrl, accessToken } = await getStorage();
+        if (!apiBaseUrl || !accessToken) {
           sendResponse({ ok: false, error: 'Extension not connected. Set API URL and connect from Geniusness.' });
           return;
         }
@@ -47,12 +87,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           sendResponse({ ok: false, error: 'Missing share text or game.' });
           return;
         }
-        const gameId = await getGameIdBySlug(apiBaseUrl, gameSlug);
+        const gameId = await getGameIdBySlug(gameSlug);
         if (!gameId) {
           sendResponse({ ok: false, error: `Unknown game: ${gameSlug}` });
           return;
         }
-        const parseRes = await fetch(`${apiBaseUrl}/api/share-parser/parse`, {
+        const parseRes = await apiFetch('/api/share-parser/parse', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ gameId, shareText }),
@@ -67,15 +107,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           sendResponse({ ok: false, error: 'Could not extract score from share text.' });
           return;
         }
-        const dailyRes = await fetch(`${apiBaseUrl}/api/scores/daily`, {
+        const dailyRes = await apiFetch('/api/scores/daily', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            user_id: userId,
-            game_id: gameId,
-            date: null,
-            score,
-          }),
+          body: JSON.stringify({ game_id: gameId, score }),
         });
         const dailyData = await dailyRes.json();
         if (!dailyRes.ok) {
@@ -91,7 +126,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === 'GENIUSNESS_SAVE_CONNECT') {
-    const { apiBaseUrl, appOrigin, userId, accessToken } = message.payload || {};
+    const { apiBaseUrl, appOrigin, userId, accessToken, refreshToken } = message.payload || {};
     (async () => {
       try {
         const toSet = {};
@@ -99,6 +134,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (appOrigin != null) toSet[STORAGE_KEYS.APP_ORIGIN] = (appOrigin || '').replace(/\/$/, '');
         if (userId != null) toSet[STORAGE_KEYS.USER_ID] = userId || null;
         if (accessToken != null) toSet[STORAGE_KEYS.ACCESS_TOKEN] = accessToken || null;
+        if (refreshToken != null) toSet[STORAGE_KEYS.REFRESH_TOKEN] = refreshToken || null;
         await chrome.storage.sync.set(toSet);
         sendResponse({ ok: true });
       } catch (e) {

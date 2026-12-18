@@ -13,7 +13,7 @@
           <router-link to="/leagues" class="nav-item" :class="{ active: $route.path.startsWith('/leagues') }">
             Leagues
           </router-link>
-          <router-link to="/stats" class="nav-item" :class="{ active: $route.path === '/stats' }">
+          <router-link to="/stats" class="nav-item" :class="{ active: $route.path.startsWith('/stats') }">
             My Stats
           </router-link>
           <router-link to="/connect-extension" class="nav-item nav-sub" :class="{ active: $route.path === '/connect-extension' }">
@@ -58,6 +58,7 @@ function logout() {
 
 #app {
   min-height: 100vh;
+  width: 100%; /* App's root is also #app, nested in index.html's; without this the inner one shrinks to its content */
   display: flex;
   background: white;
 }

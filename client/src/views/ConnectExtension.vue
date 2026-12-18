@@ -39,6 +39,7 @@
 </template>
 
 <script>
+import axios from 'axios'
 import { useUserStore } from '../store/userStore'
 
 const STORAGE_KEY = 'geniusness_extension_connected'
@@ -77,9 +78,19 @@ export default {
     }
   },
   methods: {
-    sendCredentials() {
+    async sendCredentials() {
       this.sending = true
       this.error = null
+      // The extension gets its own session, separate from this tab's
+      let session
+      try {
+        const res = await axios.post('/api/auth/extension-session')
+        session = res.data
+      } catch (err) {
+        this.sending = false
+        this.error = err.response?.data?.error || 'Could not create a session for the extension.'
+        return
+      }
       const apiBaseUrl = (import.meta.env.VITE_API_URL || '').trim() || (typeof window !== 'undefined' ? window.location.origin : '')
       const appOrigin = typeof window !== 'undefined' ? window.location.origin : ''
       window.postMessage(
@@ -89,10 +100,11 @@ export default {
             apiBaseUrl,
             appOrigin,
             userId: this.store.user?.id,
-            accessToken: this.store.accessToken ?? null
+            accessToken: session.access_token,
+            refreshToken: session.refresh_token
           }
         },
-        '*'
+        window.location.origin
       )
     }
   }

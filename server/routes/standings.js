@@ -1,5 +1,6 @@
 const express = require('express');
 const { getEasternDate } = require('../lib/dateUtils');
+const { requireLeagueMember } = require('../lib/access');
 
 // Helper function to assign points with tie handling
 // Returns array of { userId, points } sorted by rank
@@ -38,7 +39,7 @@ function assignPoints(rankedItems, getScore) {
 module.exports = function (supabase) {
   const router = express.Router();
 
-  router.get('/:leagueId', async (req, res) => {
+  router.get('/:leagueId', requireLeagueMember(supabase, 'leagueId'), async (req, res) => {
     const { leagueId } = req.params;
     const { from: fromParam, to: toParam } = req.query;
 

@@ -2,6 +2,7 @@ const express = require('express');
 const { generateInviteCode } = require('../lib/inviteCode');
 const wordleWords = require('../lib/wordleWords');
 const { getEasternDate } = require('../lib/dateUtils');
+const { requireLeagueMember } = require('../lib/access');
 
 module.exports = function (supabase) {
   const router = express.Router();
@@ -13,10 +14,11 @@ module.exports = function (supabase) {
   });
 
   router.post('/create', async (req, res) => {
-    const { name, gameIds, userId, leagueType, startDate, endDate, resetPeriod, customPeriodDays, requiresStartingWord } = req.body;
+    const userId = req.userId;
+    const { name, gameIds, leagueType, startDate, endDate, resetPeriod, customPeriodDays, requiresStartingWord } = req.body;
 
-    if (!name || !gameIds || gameIds.length === 0 || !userId) {
-      return res.status(400).json({ error: 'Missing league name, games, or user' });
+    if (!name || !gameIds || gameIds.length === 0) {
+      return res.status(400).json({ error: 'Missing league name or games' });
     }
 
     if (!leagueType || !['tracking', 'periodic', 'dated'].includes(leagueType)) {
@@ -145,8 +147,7 @@ module.exports = function (supabase) {
   });
 
   router.get('/my', async (req, res) => {
-    const userId = req.query.userId;
-    if (!userId) return res.status(400).json({ error: 'Missing userId' });
+    const userId = req.userId;
 
     const { data: memberships, error: memErr } = await supabase
       .from('league_player')
@@ -164,29 +165,27 @@ module.exports = function (supabase) {
       .order('created_at', { ascending: false });
     if (error) return res.status(500).json({ error: error.message });
 
+    // One query for the games active today in all of these leagues, instead of two per league
     const today = getEasternDate();
-    const leaguesWithGames = await Promise.all(
-      leagues.map(async (l) => {
-        const { data: lg } = await supabase
-          .from('league_game')
-          .select('gameid')
-          .eq('leagueid', l.leagueid)
-          .lte('start_date', today)
-          .or(`end_date.is.null,end_date.gte.${today}`);
-        const gameIds = (lg || []).map((g) => g.gameid);
-        let games = [];
-        if (gameIds.length) {
-          const { data: g } = await supabase.from('games').select('*').in('gameid', gameIds);
-          games = g || [];
-        }
-        return { ...l, games };
-      })
-    );
+    const { data: activeLeagueGames, error: lgErr } = await supabase
+      .from('league_game')
+      .select('leagueid, games(*)')
+      .in('leagueid', leagueIds)
+      .lte('start_date', today)
+      .or(`end_date.is.null,end_date.gte.${today}`);
+    if (lgErr) return res.status(500).json({ error: lgErr.message });
+
+    const gamesByLeague = {};
+    for (const row of activeLeagueGames || []) {
+      if (!row.games) continue;
+      (gamesByLeague[row.leagueid] ||= []).push(row.games);
+    }
+    const leaguesWithGames = leagues.map((l) => ({ ...l, games: gamesByLeague[l.leagueid] || [] }));
 
     res.json({ leagues: leaguesWithGames });
   });
 
-  router.get('/:id', async (req, res) => {
+  router.get('/:id', requireLeagueMember(supabase, 'id'), async (req, res) => {
     const { id } = req.params;
 
     const { data: league, error: leagueErr } = await supabase
@@ -228,7 +227,7 @@ module.exports = function (supabase) {
   });
 
   // Add games to a league (with optional start_date for backdating)
-  router.post('/:id/games', async (req, res) => {
+  router.post('/:id/games', requireLeagueMember(supabase, 'id'), async (req, res) => {
     const { id: leagueId } = req.params;
     const { gameIds, startDate } = req.body;
     if (!gameIds || !Array.isArray(gameIds) || gameIds.length === 0) {
@@ -271,7 +270,7 @@ module.exports = function (supabase) {
   });
 
   // Drop a game from a league (sets end_date to today)
-  router.patch('/:id/games/:gameId', async (req, res) => {
+  router.patch('/:id/games/:gameId', requireLeagueMember(supabase, 'id'), async (req, res) => {
     const { id: leagueId, gameId } = req.params;
 
     const { data: active, error: findErr } = await supabase
@@ -293,9 +292,10 @@ module.exports = function (supabase) {
   });
 
   router.post('/join', async (req, res) => {
-    const { userId, inviteCode } = req.body;
-    if (!userId || !inviteCode) {
-      return res.status(400).json({ error: 'Missing userId or inviteCode' });
+    const userId = req.userId;
+    const { inviteCode } = req.body;
+    if (!inviteCode) {
+      return res.status(400).json({ error: 'Missing inviteCode' });
     }
 
     const { data: league, error: leagueErr } = await supabase

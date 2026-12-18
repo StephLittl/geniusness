@@ -9,6 +9,12 @@
   --text-muted: #666;
 }
 
+html {
+  /* Always reserve room for the scrollbar, so pages don't shift sideways
+     when content loads and the page becomes tall enough to scroll */
+  scrollbar-gutter: stable;
+}
+
 body {
   margin: 0;
   min-width: 320px;

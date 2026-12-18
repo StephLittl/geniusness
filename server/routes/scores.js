@@ -1,4 +1,5 @@
 const express = require('express');
+const { requireLeagueMember, requireSelf } = require('../lib/access');
 
 // Helper function to get today's date in Eastern time zone
 function getEasternDate() {
@@ -19,10 +20,11 @@ module.exports = function (supabase) {
   const router = express.Router();
 
   router.post('/daily', async (req, res) => {
-    const { user_id, game_id, date, score } = req.body;
+    const user_id = req.userId;
+    const { game_id, score } = req.body;
 
-    if (!user_id || !game_id || score == null) {
-      return res.status(400).json({ error: 'Missing user_id, game_id, date, or score' });
+    if (!game_id || score == null) {
+      return res.status(400).json({ error: 'Missing game_id or score' });
     }
 
     // Convert score to number if it's a string
@@ -57,10 +59,11 @@ module.exports = function (supabase) {
   });
 
   router.post('/', async (req, res) => {
-    const { user_id, game_id, date, score } = req.body;
+    const user_id = req.userId;
+    const { game_id, date, score } = req.body;
 
-    if (!user_id || !game_id || !date || score == null) {
-      return res.status(400).json({ error: 'Missing user_id, game_id, date, or score' });
+    if (!game_id || !date || score == null) {
+      return res.status(400).json({ error: 'Missing game_id, date, or score' });
     }
 
     // Convert score to number if it's a string
@@ -87,15 +90,11 @@ module.exports = function (supabase) {
   });
 
   router.get('/stats', async (req, res) => {
-    const { userId, leagueId, gameId, from, to } = req.query;
-    if (!userId) return res.status(400).json({ error: 'Missing userId' });
+    const userId = req.userId;
+    const { leagueId, gameId, from, to } = req.query;
 
-    // Build base query
-    let q = supabase
-      .from('scores')
-      .select('id, user_id, game_id, date, score, created_at')
-      .eq('user_id', userId)
-      .order('date', { ascending: true });
+    // Build base query (a fresh builder per page; see paging below)
+    let leagueUserIds = null;
 
     // If filtering by league, we need to join through league_player
     if (leagueId) {
@@ -105,28 +104,44 @@ module.exports = function (supabase) {
         .select('userid')
         .eq('leagueid', leagueId);
       
-      const leagueUserIds = (leaguePlayers || []).map(p => p.userid);
+      leagueUserIds = (leaguePlayers || []).map(p => p.userid);
       
       // Only include scores from users in this league
-      if (leagueUserIds.length > 0) {
-        q = q.in('user_id', leagueUserIds);
-      } else {
+      if (leagueUserIds.length === 0) {
         // No players in league, return empty
         return res.json({ scores: [] });
       }
     }
     
-    if (gameId) q = q.eq('game_id', gameId);
-    if (from) q = q.gte('date', from);
-    if (to) q = q.lte('date', to);
+    const buildQuery = () => {
+      let q = supabase
+        .from('scores')
+        .select('id, user_id, game_id, date, score, created_at')
+        .eq('user_id', userId)
+        .order('date', { ascending: true })
+        .order('id', { ascending: true });
+      if (leagueUserIds) q = q.in('user_id', leagueUserIds);
+      if (gameId) q = q.eq('game_id', gameId);
+      if (from) q = q.gte('date', from);
+      if (to) q = q.lte('date', to);
+      return q;
+    };
 
-    const { data: scores, error } = await q;
-    if (error) return res.status(400).json({ error: error.message });
+    // Supabase caps a response at 1000 rows, and "all time" stats go past
+    // that, so read in pages until a short page comes back.
+    const PAGE = 1000;
+    const scores = [];
+    for (let offset = 0; ; offset += PAGE) {
+      const { data, error } = await buildQuery().range(offset, offset + PAGE - 1);
+      if (error) return res.status(400).json({ error: error.message });
+      scores.push(...(data || []));
+      if (!data || data.length < PAGE) break;
+    }
 
     let games = [];
     const gids = [...new Set((scores || []).map((s) => s.game_id))];
     if (gids.length) {
-      const { data: g } = await supabase.from('games').select('gameid, name, slug, score_type').in('gameid', gids);
+      const { data: g } = await supabase.from('games').select('gameid, name, slug, score_type, color, scoring_info').in('gameid', gids);
       games = g || [];
     }
     const gameMap = Object.fromEntries(games.map((g) => [g.gameid, g]));
@@ -139,7 +154,7 @@ module.exports = function (supabase) {
     res.json({ scores: withGame });
   });
 
-  router.get('/league/:league_id', async (req, res) => {
+  router.get('/league/:league_id', requireLeagueMember(supabase, 'league_id'), async (req, res) => {
     const { league_id } = req.params;
     const { from, to } = req.query;
 
@@ -195,7 +210,7 @@ module.exports = function (supabase) {
     res.json({ scores: enriched });
   });
 
-  router.get('/today/:userId', async (req, res) => {
+  router.get('/today/:userId', requireSelf, async (req, res) => {
     const { userId } = req.params;
     // Get today's date in Eastern time zone
     const today = getEasternDate();
@@ -229,7 +244,7 @@ module.exports = function (supabase) {
     res.json({ scores: enriched || [] });
   });
 
-  router.get('/:league_id/:date', async (req, res) => {
+  router.get('/:league_id/:date', requireLeagueMember(supabase, 'league_id'), async (req, res) => {
     const { league_id, date } = req.params;
 
     // Get all users in this league

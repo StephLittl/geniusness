@@ -3,7 +3,7 @@
 
 window.addEventListener('message', function (event) {
   if (event.data && event.data.type === 'GENIUSNESS_EXTENSION_CONNECT') {
-    const { apiBaseUrl, appOrigin, userId, accessToken } = event.data.payload || {};
+    const { apiBaseUrl, appOrigin, userId, accessToken, refreshToken } = event.data.payload || {};
     chrome.runtime.sendMessage(
       {
         type: 'GENIUSNESS_SAVE_CONNECT',
@@ -12,6 +12,7 @@ window.addEventListener('message', function (event) {
           appOrigin: appOrigin || event.data.appOrigin || event.origin,
           userId: userId || event.data.userId,
           accessToken: accessToken != null ? accessToken : event.data.accessToken,
+          refreshToken: refreshToken != null ? refreshToken : event.data.refreshToken,
         },
       },
       function (response) {

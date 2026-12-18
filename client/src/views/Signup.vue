@@ -50,8 +50,13 @@ async function signup() {
     // Store user temporarily for game selection
     const { useUserStore } = await import('../store/userStore')
     const store = useUserStore()
-    store.setUser({ id: res.data.user.id, email: res.data.user.email, username: username.value })
-    router.push('/games/select')
+    store.setAuth(
+      { id: res.data.user.id, email: res.data.user.email, username: username.value },
+      res.data.access_token,
+      res.data.refresh_token
+    )
+    // If the server could not sign the new account in, fall back to the login page
+    router.push(res.data.access_token ? '/games/select' : '/login')
   } catch (err) {
     error.value = err.response?.data?.error || 'Signup failed'
   }

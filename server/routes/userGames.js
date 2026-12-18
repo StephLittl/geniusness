@@ -1,10 +1,11 @@
 const express = require('express');
 const { getEasternDate } = require('../lib/dateUtils');
+const { requireSelf } = require('../lib/access');
 
 module.exports = function (supabase) {
   const router = express.Router();
 
-  router.get('/:userId', async (req, res) => {
+  router.get('/:userId', requireSelf, async (req, res) => {
     const { userId } = req.params;
     
     // Get user's selected games
@@ -52,7 +53,7 @@ module.exports = function (supabase) {
     res.json({ games });
   });
 
-  router.post('/:userId', async (req, res) => {
+  router.post('/:userId', requireSelf, async (req, res) => {
     const { userId } = req.params;
     const { gameIds } = req.body;
     if (!Array.isArray(gameIds)) {
@@ -66,7 +67,7 @@ module.exports = function (supabase) {
     res.json({ success: true });
   });
 
-  router.delete('/:userId/:gameId', async (req, res) => {
+  router.delete('/:userId/:gameId', requireSelf, async (req, res) => {
     const { userId, gameId } = req.params;
     const { error } = await supabase
       .from('user_games')

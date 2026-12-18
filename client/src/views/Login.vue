@@ -50,8 +50,7 @@ export default {
         }
 
         // Save user info and token to Pinia store
-        this.store.setUser(res.data.user)
-        this.store.setToken(res.data.access_token)
+        this.store.setAuth(res.data.user, res.data.access_token, res.data.refresh_token)
 
         // Check if user has selected games
         try {

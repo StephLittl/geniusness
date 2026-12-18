@@ -13,7 +13,15 @@
         </div>
       </div>
 
-      <section v-if="loading" class="loading">Loading…</section>
+      <!-- Placeholder cards the same size as the real ones, so nothing jumps when data arrives -->
+      <section v-if="loading" class="daily-scores" aria-busy="true" aria-label="Loading your games">
+        <div class="score-entries">
+          <div v-for="n in skeletonGameCount" :key="n" class="score-entry skeleton-card">
+            <div class="skeleton-line skeleton-title"></div>
+            <div class="skeleton-line skeleton-input"></div>
+          </div>
+        </div>
+      </section>
       <template v-else>
         <!-- Daily Score Entry -->
         <section class="daily-scores">
@@ -343,7 +351,13 @@
     <!-- Leagues Sidebar -->
     <aside class="leagues-sidebar">
       <h2>My Leagues</h2>
-      <div v-if="leaguesDisplayedInSidebar.length === 0" class="empty-sidebar">
+      <div v-if="loading" class="leagues-list-sidebar" aria-busy="true">
+        <div v-for="n in 2" :key="n" class="league-item-sidebar skeleton-league">
+          <div class="skeleton-line skeleton-title"></div>
+          <div class="skeleton-line skeleton-short"></div>
+        </div>
+      </div>
+      <div v-else-if="leaguesDisplayedInSidebar.length === 0" class="empty-sidebar">
         <p>No leagues yet.</p>
         <router-link to="/leagues/create" class="btn-link">Create one</router-link>
       </div>
@@ -355,7 +369,8 @@
           <div class="league-standings-preview">
             <div class="overall-preview">
               <span class="preview-label">Leader:</span>
-              <span class="top-player">
+              <span v-if="!leagueStandings[league.leagueid]" class="skeleton-line skeleton-leader" aria-label="Loading leader"></span>
+              <span v-else class="top-player">
                 {{ getTopPlayer(league.leagueid) }}
               </span>
             </div>
@@ -390,6 +405,8 @@ export default {
       leagueStandings: {},
       startingWord: null,
       startingWordLeague: null,
+      // How many placeholder cards to show while loading: last visit's game count
+      skeletonGameCount: Math.min(Math.max(Number(localStorage.getItem('home.gameCount')) || 3, 1), 12),
     }
   },
   setup() {
@@ -440,8 +457,9 @@ export default {
     await this.loadData()
   },
   methods: {
-    async loadData() {
-      this.loading = true
+    // silent: refresh in place (after saving a score) without swapping the page for placeholders
+    async loadData({ silent = false } = {}) {
+      if (!silent) this.loading = true
       try {
         const [leaguesRes, gamesRes, scoresRes, startingWordRes] = await Promise.all([
           axios.get('/api/league/my', { params: { userId: this.store.user.id } }),
@@ -460,12 +478,14 @@ export default {
           this.startingWordLeague = null
         }
         this.initScoreForms()
-        await this.loadStandings()
+        localStorage.setItem('home.gameCount', String(this.userGames.length || 1))
       } catch (err) {
         console.error(err)
       } finally {
         this.loading = false
       }
+      // Standings are slow and only feed the "Leader" line, so don't hold the page for them
+      this.loadStandings()
     },
     initScoreForms() {
       const forms = {}
@@ -509,20 +529,19 @@ export default {
     hasParseOption(slug) {
       return !['crossword', 'keyword'].includes(slug)
     },
+    // Fetch every shown league's standings at once (Personal is hidden, so skip it),
+    // filling each leader in as soon as its response arrives.
     async loadStandings() {
-      const standings = {}
-      for (const league of this.leagues) {
+      await Promise.all(this.leaguesDisplayedInSidebar.map(async (league) => {
+        let overall = []
         try {
           const res = await axios.get(`/api/standings/${league.leagueid}`)
-          standings[league.leagueid] = {
-            overall: res.data.overallStandings || []
-          }
+          overall = res.data.overallStandings || []
         } catch (err) {
           console.error(err)
-          standings[league.leagueid] = { overall: [] }
         }
-      }
-      this.leagueStandings = standings
+        this.leagueStandings = { ...this.leagueStandings, [league.leagueid]: { overall } }
+      }))
     },
     getTopPlayer(leagueId) {
       const standings = this.leagueStandings[leagueId]?.overall
@@ -606,7 +625,7 @@ export default {
         } else {
           this.scoreForms[gameId] = { score: '', entryMode: savedMode, shareText: '' }
         }
-        await this.loadData()
+        await this.loadData({ silent: true })
       } catch (err) {
         console.error('Score save error:', err)
         alert(err.response?.data?.error || 'Failed to save score')
@@ -637,7 +656,7 @@ export default {
         })
         const savedMode = localStorage.getItem(`entryMode_${gameId}`) || 'manual'
         this.scoreForms[gameId] = { score: '', entryMode: savedMode, shareText: '' }
-        await this.loadData()
+        await this.loadData({ silent: true })
       } catch (err) {
         console.error('Parse/save error:', err)
         alert(err.response?.data?.error || 'Failed to parse or save score')
@@ -768,7 +787,7 @@ export default {
           score: scoreNum
         })
         this.cancelReenter()
-        await this.loadData()
+        await this.loadData({ silent: true })
       } catch (err) {
         console.error('Score update error:', err)
         alert(err.response?.data?.error || 'Failed to update score')
@@ -1492,5 +1511,36 @@ export default {
 .empty {
   color: #666;
   margin: 2rem 0;
+}
+
+/* Loading placeholders */
+.skeleton-card {
+  border-left-color: #dfe8e1;
+  border-color: #dfe8e1;
+  gap: 1rem;
+}
+.skeleton-league {
+  border-color: #dfe8e1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.skeleton-line {
+  display: block;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #edf2ee 25%, #f6f9f7 50%, #edf2ee 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-title { height: 1rem; width: 45%; }
+.skeleton-input { height: 2.25rem; width: 85%; }
+.skeleton-short { height: 0.75rem; width: 70%; }
+.skeleton-leader { display: inline-block; height: 0.85rem; width: 6rem; }
+@keyframes skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line { animation: none; }
 }
 </style>
