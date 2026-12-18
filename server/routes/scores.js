@@ -1,5 +1,6 @@
 const express = require('express');
 const { requireLeagueMember, requireSelf } = require('../lib/access');
+const { loadScores } = require('../lib/standings');
 
 // Helper function to get today's date in Eastern time zone
 function getEasternDate() {
@@ -158,56 +159,23 @@ module.exports = function (supabase) {
     const { league_id } = req.params;
     const { from, to } = req.query;
 
-    // Get all users in this league
-    const { data: leaguePlayers, error: playersError } = await supabase
-      .from('league_player')
-      .select('userid')
-      .eq('leagueid', league_id);
-    
-    if (playersError) return res.status(400).json({ error: playersError.message });
-    
-    const leagueUserIds = (leaguePlayers || []).map(p => p.userid);
-    
-    if (leagueUserIds.length === 0) {
-      return res.json({ scores: [] });
+    const [playersRes, gamesRes] = await Promise.all([
+      supabase.from('league_player').select('userid').eq('leagueid', league_id),
+      supabase.from('league_game').select('gameid').eq('leagueid', league_id),
+    ]);
+    if (playersRes.error) return res.status(400).json({ error: playersRes.error.message });
+    if (gamesRes.error) return res.status(400).json({ error: gamesRes.error.message });
+
+    const userIds = (playersRes.data || []).map((p) => p.userid);
+    const gameIds = [...new Set((gamesRes.data || []).map((g) => g.gameid))];
+
+    try {
+      // Only this league's games, and every page of them (one request caps at 1000 rows)
+      const scores = await loadScores(supabase, userIds, gameIds, from, to);
+      res.json({ scores });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
     }
-
-    // Get scores for users in this league
-    let q = supabase
-      .from('scores')
-      .select('id, user_id, game_id, date, score, created_at')
-      .in('user_id', leagueUserIds)
-      .order('date', { ascending: false });
-
-    if (from) q = q.gte('date', from);
-    if (to) q = q.lte('date', to);
-
-    const { data: scores, error } = await q;
-    if (error) return res.status(400).json({ error: error.message });
-
-    const gids = [...new Set((scores || []).map((s) => s.game_id))];
-    let games = [];
-    if (gids.length) {
-      const { data: g } = await supabase.from('games').select('gameid, name, slug, score_type').in('gameid', gids);
-      games = g || [];
-    }
-    const gameMap = Object.fromEntries(games.map((g) => [g.gameid, g]));
-
-    const uids = [...new Set((scores || []).map((s) => s.user_id))];
-    let users = [];
-    if (uids.length) {
-      const { data: u } = await supabase.from('users').select('user_id, username').in('user_id', uids);
-      users = u || [];
-    }
-    const userMap = Object.fromEntries(users.map((u) => [u.user_id, u]));
-
-    const enriched = (scores || []).map((s) => ({
-      ...s,
-      game: gameMap[s.game_id] || null,
-      user: userMap[s.user_id] || null,
-    }));
-
-    res.json({ scores: enriched });
   });
 
   router.get('/today/:userId', requireSelf, async (req, res) => {

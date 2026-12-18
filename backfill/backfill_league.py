@@ -161,16 +161,15 @@ def extract_dates(header_row: list[str], first_date_col: int) -> list[str]:
 def extract_starting_words(
     rows: list[list[str]], words_row_idx: int, first_date_col: int, dates: list[str]
 ) -> list[tuple[str, str]]:
-    """List of (date, word). Word column is first_date_col - 1 + i for date i."""
+    """List of (date, word). Words sit directly under their date columns
+    (the "start w/:" label is in the column just before the first date)."""
     row = rows[words_row_idx]
-    # "start w/:" is one column before first date; words align with dates
-    word_start = first_date_col - 1
     out = []
     for i, date in enumerate(dates):
-        col = word_start + i
+        col = first_date_col + i
         if col < len(row):
             w = (row[col] or "").strip()
-            if w and w.lower() != "start w/:":
+            if w and "start w" not in w.lower():
                 out.append((date, w))
     return out
 
@@ -275,6 +274,9 @@ def process_file(path: Path) -> tuple[list[dict], list[tuple[str, str]]]:
                     val = 7  # failed
                 elif 0 <= val <= 5:
                     val = 6 - int(val)  # remaining 0 → 6 guesses, remaining 5 → 1 guess
+                else:
+                    print(f"Skipping invalid wordle value {val} ({player}, {date})", file=sys.stderr)
+                    continue
             # Connections: spreadsheet 5=0 mistakes, 4=1, 3=2, 2=3, 1=4, 0=fail; DB stores mistakes (0–4), fail=4
             if slug == "connections":
                 if val == 0:
@@ -311,7 +313,18 @@ def main():
         action="store_true",
         help="Keep first occurrence when same (player, game, date) appears in multiple CSVs; warn instead of error.",
     )
+    ap.add_argument("--start-date", help="Only include dates on/after YYYY-MM-DD (scores and starting words)")
+    ap.add_argument("--end-date", help="Only include dates on/before YYYY-MM-DD (scores and starting words)")
+    ap.add_argument(
+        "--upsert",
+        action="store_true",
+        help="Score INSERTs use ON CONFLICT (user_id, game_id, date) DO UPDATE, so the CSV overwrites existing rows.",
+    )
+    ap.add_argument("--no-league-games", action="store_true", help="Don't emit league_game INSERTs")
     args = ap.parse_args()
+
+    def _in_range(date: str) -> bool:
+        return (not args.start_date or date >= args.start_date) and (not args.end_date or date <= args.end_date)
 
     all_scores = []
     all_starting_words: list[tuple[str, str]] = []
@@ -322,6 +335,8 @@ def main():
             print(f"Skip (not found): {path}", file=sys.stderr)
             continue
         scores, words = process_file(path)
+        scores = [s for s in scores if _in_range(s["date"])]
+        words = [(d, w) for d, w in words if _in_range(d)]
         for s in scores:
             s["_source"] = str(path)
         all_scores.extend(scores)
@@ -375,7 +390,7 @@ def main():
         user_ids = ids.get("user_ids") or {}
         game_ids = ids.get("game_ids") or {}
         league_id = ids.get("league_id") or "REPLACE_LEAGUE_ID"
-        league_games = ids.get("league_games") or {}
+        league_games = {} if args.no_league_games else (ids.get("league_games") or {})
         lines = []
         # league_game: which games ran for which date range in this league (optional)
         for slug, range_spec in sorted(league_games.items()):
@@ -412,7 +427,8 @@ def main():
                 duplicate_in_sql.append(key)
             seen_score_key.add(key)
             lines.append(
-                f"INSERT INTO public.scores (user_id, game_id, date, score) VALUES ('{uid}', '{gid}', '{s['date']}', {s['raw_score']});"
+                f"INSERT INTO public.scores (user_id, game_id, date, score) VALUES ('{uid}', '{gid}', '{s['date']}', {s['raw_score']})"
+                + (" ON CONFLICT (user_id, game_id, date) DO UPDATE SET score = EXCLUDED.score;" if args.upsert else ";")
             )
             seen_ug.add((uid, gid))
         if duplicate_in_sql:

@@ -44,6 +44,18 @@ python3 backfill_league.py --sql --ids ids.json "geniusness 1225.xlsx - current.
 
 Then run `backfill.sql` against your DB (e.g. `psql ... -f backfill.sql`).
 
+### Partial / repeat backfills
+
+- `--start-date YYYY-MM-DD` / `--end-date YYYY-MM-DD`: only include those dates (e.g. skip placeholder columns or months already loaded).
+- `--upsert`: score INSERTs use `ON CONFLICT (user_id, game_id, date) DO UPDATE`, so the CSV overwrites existing rows instead of failing.
+- `--no-league-games`: don't emit `league_game` INSERTs (they already exist).
+
+Example (2026 sheet, Feb 1 – Dec 18):
+```bash
+python3 backfill_league.py --sql --ids ids.json --upsert --no-league-games \
+  --start-date 2026-02-01 --end-date 2026-12-18 "data/geniusness 2026.xlsm - 2026.csv" -o backfill_2026.sql
+```
+
 ## Behaviour
 
 - **Scores**: Only rows with category `raw` are used. For **crossword**, sary and stolowd have handicaps (75% or 50% per day); the script **reverses** these so you get raw times: `raw_time = displayed_score / handicap`.

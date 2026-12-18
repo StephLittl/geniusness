@@ -26,20 +26,20 @@
         </div>
         <div class="standings-overview">
           <div class="overall-standing-card">
-            <h3>Overall Standings</h3>
-            <p class="scoring-hint">Lower pts = better. Ties get same rank (e.g. 1,1,3,4). Handicaps applied where configured.</p>
+            <h3>Current Standings</h3>
+            <p class="scoring-hint">{{ periodLabel(league.leagueid) }} · lower pts = better</p>
             <div class="standings-list">
               <div
-                v-for="(player, idx) in (leagueStandings[league.leagueid]?.overall || []).slice(0, 5)"
+                v-for="player in withRanks(leagueStandings[league.leagueid]?.overallStandings || []).slice(0, 5)"
                 :key="player.userId"
                 class="standing-row"
                 :class="{ 'is-you': player.userId === store.user?.id }"
               >
-                <span class="rank">{{ idx + 1 }}</span>
+                <span class="rank">{{ player.rank }}</span>
                 <span class="player-name">{{ player.username }}</span>
                 <span class="player-points">{{ player.totalPoints }} pts</span>
               </div>
-              <div v-if="!leagueStandings[league.leagueid]?.overall || leagueStandings[league.leagueid].overall.length === 0" class="no-scores">
+              <div v-if="!leagueStandings[league.leagueid]?.overallStandings?.length" class="no-scores">
                 No scores yet
               </div>
             </div>
@@ -71,32 +71,37 @@ export default {
     await this.loadData()
   },
   methods: {
+    // Leagues and every league's current-period standings, in two parallel requests
     async loadData() {
       this.loading = true
       try {
-        const res = await axios.get('/api/league/my', { params: { userId: this.store.user.id } })
-        this.leagues = res.data.leagues || []
-        await this.loadStandings()
+        const [leaguesRes, standingsRes] = await Promise.all([
+          axios.get('/api/league/my'),
+          axios.get('/api/standings/my').catch((err) => {
+            console.error(err)
+            return { data: { standings: {} } }
+          })
+        ])
+        this.leagues = leaguesRes.data.leagues || []
+        this.leagueStandings = standingsRes.data.standings || {}
       } catch (err) {
         console.error(err)
       } finally {
         this.loading = false
       }
     },
-    async loadStandings() {
-      const standings = {}
-      for (const league of this.leagues) {
-        try {
-          const res = await axios.get(`/api/standings/${league.leagueid}`)
-          standings[league.leagueid] = {
-            overall: res.data.overallStandings || []
-          }
-        } catch (err) {
-          console.error(err)
-          standings[league.leagueid] = { overall: [] }
-        }
-      }
-      this.leagueStandings = standings
+    // Ranks sharing a rank on equal points (1, 1, 3)
+    withRanks(list) {
+      let rank = 0
+      return list.map((p, i) => {
+        if (i === 0 || p.totalPoints !== list[i - 1].totalPoints) rank = i + 1
+        return { ...p, rank }
+      })
+    },
+    periodLabel(leagueId) {
+      const s = this.leagueStandings[leagueId]
+      if (!s?.from) return ''
+      return s.from === s.to ? s.from : `${s.from} – ${s.to}`
     }
   }
 }

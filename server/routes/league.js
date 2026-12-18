@@ -160,7 +160,7 @@ module.exports = function (supabase) {
 
     const { data: leagues, error } = await supabase
       .from('league')
-      .select('leagueid, name, invite_code, start_date, end_date, created_by, created_at')
+      .select('leagueid, name, invite_code, league_type, reset_period, start_date, end_date, created_by, created_at')
       .in('leagueid', leagueIds)
       .order('created_at', { ascending: false });
     if (error) return res.status(500).json({ error: error.message });
@@ -188,42 +188,27 @@ module.exports = function (supabase) {
   router.get('/:id', requireLeagueMember(supabase, 'id'), async (req, res) => {
     const { id } = req.params;
 
-    const { data: league, error: leagueErr } = await supabase
-      .from('league')
-      .select('*')
-      .eq('leagueid', id)
-      .single();
-    if (leagueErr || !league) return res.status(404).json({ error: 'League not found' });
-
     const today = getEasternDate();
-    const { data: lg } = await supabase
-      .from('league_game')
-      .select('gameid')
-      .eq('leagueid', id)
-      .lte('start_date', today)
-      .or(`end_date.is.null,end_date.gte.${today}`);
-    const gameIds = (lg || []).map((g) => g.gameid);
-    let games = [];
-    if (gameIds.length) {
-      const { data: g } = await supabase.from('games').select('*').in('gameid', gameIds);
-      games = g || [];
-    }
+    const [leagueRes, gamesRes, playersRes] = await Promise.all([
+      supabase.from('league').select('*').eq('leagueid', id).single(),
+      supabase
+        .from('league_game')
+        .select('games(*)')
+        .eq('leagueid', id)
+        .lte('start_date', today)
+        .or(`end_date.is.null,end_date.gte.${today}`),
+      supabase
+        .from('league_player')
+        .select('users(user_id, username, first_name, last_name, email)')
+        .eq('leagueid', id),
+    ]);
+    const league = leagueRes.data;
+    if (leagueRes.error || !league) return res.status(404).json({ error: 'League not found' });
 
-    const { data: players } = await supabase
-      .from('league_player')
-      .select('userid')
-      .eq('leagueid', id);
-    const userIds = (players || []).map((p) => p.userid);
-    let users = [];
-    if (userIds.length) {
-      const { data: u } = await supabase
-        .from('users')
-        .select('user_id, username, first_name, last_name, email')
-        .in('user_id', userIds);
-      users = u || [];
-    }
+    const games = (gamesRes.data || []).map((r) => r.games).filter(Boolean);
+    const players = (playersRes.data || []).map((r) => r.users).filter(Boolean);
 
-    res.json({ ...league, games, players: users });
+    res.json({ ...league, games, players });
   });
 
   // Add games to a league (with optional start_date for backdating)

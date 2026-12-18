@@ -25,12 +25,12 @@
           </p>
           <div v-if="periodStandings.length" class="standings-list compact">
             <div
-              v-for="(player, idx) in periodStandings"
+              v-for="player in withRanks(periodStandings)"
               :key="player.userId"
               class="standing-row"
               :class="{ 'is-you': player.userId === store.user?.id }"
             >
-              <span class="rank">{{ idx + 1 }}</span>
+              <span class="rank">{{ player.rank }}</span>
               <span class="player-name">{{ player.username }}</span>
               <span class="player-points">{{ player.totalPoints }} pts</span>
             </div>
@@ -41,12 +41,12 @@
           <h3 class="last-month-heading">Yesterday</h3>
           <div v-if="yesterdayStandings.length" class="standings-list compact small">
             <div
-              v-for="(player, idx) in yesterdayStandings"
+              v-for="player in withRanks(yesterdayStandings)"
               :key="player.userId"
               class="standing-row"
               :class="{ 'is-you': player.userId === store.user?.id }"
             >
-              <span class="rank">{{ idx + 1 }}</span>
+              <span class="rank">{{ player.rank }}</span>
               <span class="player-name">{{ player.username }}</span>
               <span class="player-points">{{ player.totalPoints }}</span>
             </div>
@@ -57,12 +57,12 @@
           <h3 class="last-month-heading">Last month</h3>
           <div v-if="lastMonthStandings.length" class="standings-list compact small">
             <div
-              v-for="(player, idx) in lastMonthStandings"
+              v-for="player in withRanks(lastMonthStandings)"
               :key="player.userId"
               class="standing-row"
               :class="{ 'is-you': player.userId === store.user?.id }"
             >
-              <span class="rank">{{ idx + 1 }}</span>
+              <span class="rank">{{ player.rank }}</span>
               <span class="player-name">{{ player.username }}</span>
               <span class="player-points">{{ player.totalPoints }}</span>
             </div>
@@ -95,7 +95,7 @@
           </select>
         </div>
         <div v-if="!scores.length" class="empty">No scores in this period.</div>
-        <div v-else class="grid-scroll-box">
+        <div v-else class="grid-scroll-box" :class="{ 'is-loading': periodLoading }">
           <div v-for="section in gridByGame" :key="section.gameId" class="game-block">
             <h3 class="game-block-title" :style="{ color: section.gameColor || '#333' }">{{ section.gameName }}</h3>
             <table class="score-grid">
@@ -140,14 +140,13 @@ export default {
     return {
       league: null,
       scores: [],
-      lastMonthScores: [],
       loading: true,
+      periodLoading: false,
       periodOffset: 0,
-      standings: {},
-      standingsLoading: false,
       periodStandings: [],
       yesterdayStandings: [],
-      lastMonthStandings: []
+      lastMonthStandings: [],
+      requestSeq: 0
     }
   },
   setup() {
@@ -234,60 +233,34 @@ export default {
     dateColumns() {
       if (!this.scores.length) return []
       const yesterday = this.periodOffset === 0 ? this.yesterdayDate : null
-      const dates = [...new Set(this.scores.map(s => this.normalizeDate(s.date)))]
+      return [...new Set(this.scores.map(s => this.normalizeDate(s.date)))]
         .filter(d => !yesterday || d !== yesterday)
         .sort()
         .reverse()
-      return dates
     },
-    gridRows() {
-      if (!this.league?.games || !this.league?.players || !this.scores.length) return []
-      const rows = []
-      for (const player of this.league.players) {
-        for (const game of this.league.games) {
-          const key = `${player.user_id}-${game.gameid}`
-          const playerScores = {}
-          for (const score of this.scores) {
-            if (score.user_id === player.user_id && score.game_id === game.gameid) {
-              playerScores[score.date] = score.score
-            }
-          }
-          rows.push({
-            key,
-            playerName: player.username || player.email || '—',
-            gameName: game.name,
-            gameColor: game.color,
-            scores: playerScores
-          })
-        }
+    // scores indexed as { gameId: { userId: { date: score } } }, built in one pass
+    scoreIndex() {
+      const idx = {}
+      for (const s of this.scores) {
+        const byUser = (idx[s.game_id] ||= {})
+        ;(byUser[s.user_id] ||= {})[this.normalizeDate(s.date)] = s.score
       }
-      return rows
+      return idx
     },
     // Group by game, then list players (for score grid)
     gridByGame() {
       if (!this.league?.games || !this.league?.players || !this.scores.length) return []
-      return this.league.games.map(game => {
-        const playerRows = this.league.players.map(player => {
-          const playerScores = {}
-          for (const score of this.scores) {
-            if (score.user_id === player.user_id && score.game_id === game.gameid) {
-              playerScores[this.normalizeDate(score.date)] = score.score
-            }
-          }
-          return {
-            key: `${player.user_id}-${game.gameid}`,
-            playerName: player.username || player.email || '—',
-            scores: playerScores
-          }
-        })
-        return {
-          gameId: game.gameid,
-          gameName: game.name,
-          gameColor: game.color,
-          scoreType: game.score_type || 'lower_better',
-          playerRows
-        }
-      })
+      return this.league.games.map(game => ({
+        gameId: game.gameid,
+        gameName: game.name,
+        gameColor: game.color,
+        scoreType: game.score_type || 'lower_better',
+        playerRows: this.league.players.map(player => ({
+          key: `${player.user_id}-${game.gameid}`,
+          playerName: player.username || player.email || '—',
+          scores: this.scoreIndex[game.gameid]?.[player.user_id] || {}
+        }))
+      }))
     },
     // Per-game, per-date rank (1 = best). Uses game score_type: lower_better or higher_better.
     rankByGameAndDate() {
@@ -316,118 +289,54 @@ export default {
         }
       }
       return out
-    },
-    lastMonthDateColumns() {
-      if (!this.lastMonthScores.length) return []
-      return [...new Set(this.lastMonthScores.map(s => this.normalizeDate(s.date)))].sort().reverse()
-    },
-    lastMonthGridByGame() {
-      if (!this.league?.games || !this.league?.players || !this.lastMonthScores.length) return []
-      return this.league.games.map(game => {
-        const playerRows = this.league.players.map(player => {
-          const playerScores = {}
-          for (const score of this.lastMonthScores) {
-            if (score.user_id === player.user_id && score.game_id === game.gameid) {
-              playerScores[this.normalizeDate(score.date)] = score.score
-            }
-          }
-          return {
-            key: `${player.user_id}-${game.gameid}`,
-            playerName: player.username || player.email || '—',
-            scores: playerScores
-          }
-        })
-        return {
-          gameId: game.gameid,
-          gameName: game.name,
-          gameColor: game.color,
-          scoreType: game.score_type || 'lower_better',
-          playerRows
-        }
-      })
-    },
-    lastMonthRankByGameAndDate() {
-      if (!this.lastMonthGridByGame.length || !this.lastMonthDateColumns.length) return {}
-      const out = {}
-      for (const section of this.lastMonthGridByGame) {
-        const isLowerBetter = section.scoreType !== 'higher_better'
-        out[section.gameId] = {}
-        for (const date of this.lastMonthDateColumns) {
-          const entries = section.playerRows
-            .map(row => ({ key: row.key, score: row.scores[date] }))
-            .filter(e => e.score !== undefined)
-          entries.sort((a, b) =>
-            isLowerBetter ? Number(a.score) - Number(b.score) : Number(b.score) - Number(a.score)
-          )
-          let rank = 1
-          let prevScore = null
-          out[section.gameId][date] = {}
-          for (let i = 0; i < entries.length; i++) {
-            if (prevScore !== null && entries[i].score !== prevScore) rank = i + 1
-            prevScore = entries[i].score
-            out[section.gameId][date][entries[i].key] = rank
-          }
-        }
-      }
-      return out
     }
   },
   async created() {
     await this.fetchLeague()
-    await this.fetchScores()
-    await this.fetchLastMonthScores()
-    if (!this.isPersonalLeague) {
-      await this.fetchPeriodStandings()
-      await this.fetchYesterdayStandings()
-      await this.fetchLastMonthStandings()
+    if (this.league) {
+      await Promise.all([
+        this.fetchScores(),
+        this.isPersonalLeague ? null : this.fetchAllStandings()
+      ])
     }
     this.loading = false
   },
   methods: {
-    async fetchPeriodStandings() {
-      if (!this.route.params.id || !this.league) return
-      try {
-        const { from, to } = this.getScoreDateRange(this.league, this.periodOffset)
-        const res = await axios.get(`/api/standings/${this.route.params.id}`, { params: { from, to } })
-        this.periodStandings = res.data.overallStandings || []
-      } catch (err) {
-        this.periodStandings = []
-      }
+    standingsRangesParam(ranges) {
+      return Object.entries(ranges).map(([name, r]) => `${name}:${r.from}:${r.to}`).join(',')
     },
-    async fetchYesterdayStandings() {
-      if (!this.route.params.id || !this.league) return
+    async fetchStandingsRanges(ranges) {
+      const res = await axios.get(`/api/standings/${this.route.params.id}`, {
+        params: { ranges: this.standingsRangesParam(ranges) }
+      })
+      return res.data.periods || {}
+    },
+    // Current period, yesterday and last period in one request
+    async fetchAllStandings() {
       try {
         const yesterday = this.yesterdayDate
-        const res = await axios.get(`/api/standings/${this.route.params.id}`, { params: { from: yesterday, to: yesterday } })
-        this.yesterdayStandings = res.data.overallStandings || []
+        const periods = await this.fetchStandingsRanges({
+          period: this.getScoreDateRange(this.league, this.periodOffset),
+          yesterday: { from: yesterday, to: yesterday },
+          lastMonth: this.getScoreDateRange(this.league, -1)
+        })
+        this.periodStandings = periods.period || []
+        this.yesterdayStandings = periods.yesterday || []
+        this.lastMonthStandings = periods.lastMonth || []
       } catch (err) {
+        this.periodStandings = []
         this.yesterdayStandings = []
-      }
-    },
-    async fetchLastMonthStandings() {
-      if (!this.route.params.id || !this.league) return
-      try {
-        const { from, to } = this.getScoreDateRange(this.league, -1)
-        const res = await axios.get(`/api/standings/${this.route.params.id}`, { params: { from, to } })
-        this.lastMonthStandings = res.data.overallStandings || []
-      } catch (err) {
         this.lastMonthStandings = []
       }
     },
-    async fetchStandings() {
-      if (!this.route.params.id) return
-      this.standingsLoading = true
+    async fetchPeriodStandings() {
       try {
-        const res = await axios.get(`/api/standings/${this.route.params.id}`)
-        this.standings = {
-          overallStandings: res.data.overallStandings || [],
-          dailyStandings: res.data.dailyStandings || {},
-          gameStandings: res.data.gameStandings || {}
-        }
+        const periods = await this.fetchStandingsRanges({
+          period: this.getScoreDateRange(this.league, this.periodOffset)
+        })
+        return periods.period || []
       } catch (err) {
-        this.standings = {}
-      } finally {
-        this.standingsLoading = false
+        return []
       }
     },
     async fetchLeague() {
@@ -439,33 +348,25 @@ export default {
         this.league = null
       }
     },
-    async fetchScores() {
-      if (!this.league) return
+    async loadScores() {
       try {
-        let { from, to } = this.getScoreDateRange(this.league, this.periodOffset)
-        // When viewing current period, include yesterday so "who won yesterday" works
-        // (e.g. Feb 1: yesterday is Jan 31, which is in previous month)
-        if (this.periodOffset === 0) {
-          const yesterday = this.addDaysToDate(this.getEasternDate(), -1)
-          if (yesterday < from) from = yesterday
-        }
-        const params = { from, to }
-        const res = await axios.get(`/api/scores/league/${this.route.params.id}`, { params })
-        this.scores = res.data.scores || []
+        const { from, to } = this.getScoreDateRange(this.league, this.periodOffset)
+        const res = await axios.get(`/api/scores/league/${this.route.params.id}`, { params: { from, to } })
+        return res.data.scores || []
       } catch (err) {
-        this.scores = []
+        return []
       }
     },
-    async fetchLastMonthScores() {
-      if (!this.league) return
-      try {
-        const { from, to } = this.getScoreDateRange(this.league, -1)
-        const params = { from, to }
-        const res = await axios.get(`/api/scores/league/${this.route.params.id}`, { params })
-        this.lastMonthScores = res.data.scores || []
-      } catch (err) {
-        this.lastMonthScores = []
-      }
+    async fetchScores() {
+      this.scores = await this.loadScores()
+    },
+    // Ranks for a standings list, sharing a rank on equal points (1, 1, 3)
+    withRanks(list) {
+      let rank = 0
+      return list.map((p, i) => {
+        if (i === 0 || p.totalPoints !== list[i - 1].totalPoints) rank = i + 1
+        return { ...p, rank }
+      })
     },
     normalizeDate(dateVal) {
       if (dateVal == null) return ''
@@ -497,13 +398,6 @@ export default {
       const rank = ranks?.[row.key]
       if (rank == null || !gameColor) return {}
       const bg = this.getShadeForRank(gameColor, rank)
-      return bg ? { backgroundColor: bg } : {}
-    },
-    getScoreCellStyleForScores(section, date, row, rankMap) {
-      const ranks = rankMap?.[section.gameId]?.[date]
-      const rank = ranks?.[row.key]
-      if (rank == null || !section.gameColor) return {}
-      const bg = this.getShadeForRank(section.gameColor, rank)
       return bg ? { backgroundColor: bg } : {}
     },
     // Rank 1 = darkest, 2/3/4 = progressively lighter. Lower score = better (rank 1).
@@ -609,31 +503,26 @@ export default {
       if (fromClamped > toClamped) fromClamped = toClamped;
       return { from: fromClamped, to: toClamped };
     },
-    async goToPreviousPeriod() {
-      this.periodOffset -= 1;
-      this.scores = [];
-      await this.fetchScores();
-      if (!this.isPersonalLeague) await this.fetchPeriodStandings();
-    },
-    async goToNextPeriod() {
-      this.periodOffset += 1;
-      this.scores = [];
-      await this.fetchScores();
-      if (!this.isPersonalLeague) await this.fetchPeriodStandings();
-    },
-    async goToCurrentPeriod() {
-      this.periodOffset = 0;
-      this.scores = [];
-      await this.fetchScores();
-      if (!this.isPersonalLeague) await this.fetchPeriodStandings();
-    },
+    // Switch period: keep the current grid on screen (dimmed) until the new one arrives,
+    // and ignore a response if the user has already moved on to another period.
     async goToPeriod(offset) {
-      if (Number(offset) === this.periodOffset) return;
-      this.periodOffset = Number(offset);
-      this.scores = [];
-      await this.fetchScores();
-      if (!this.isPersonalLeague) await this.fetchPeriodStandings();
-    }
+      offset = Number(offset)
+      if (offset === this.periodOffset) return
+      this.periodOffset = offset
+      const seq = ++this.requestSeq
+      this.periodLoading = true
+      const [scores, standings] = await Promise.all([
+        this.loadScores(),
+        this.isPersonalLeague ? [] : this.fetchPeriodStandings()
+      ])
+      if (seq !== this.requestSeq) return
+      this.scores = scores
+      this.periodStandings = standings
+      this.periodLoading = false
+    },
+    goToPreviousPeriod() { return this.goToPeriod(this.periodOffset - 1) },
+    goToNextPeriod() { return this.goToPeriod(this.periodOffset + 1) },
+    goToCurrentPeriod() { return this.goToPeriod(0) }
   }
 }
 </script>
@@ -750,6 +639,10 @@ export default {
   border-radius: 8px;
   background: #fff;
   box-sizing: border-box;
+}
+.grid-scroll-box.is-loading {
+  opacity: 0.5;
+  transition: opacity 0.15s;
 }
 .game-block {
   margin-bottom: 1rem;

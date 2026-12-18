@@ -529,19 +529,22 @@ export default {
     hasParseOption(slug) {
       return !['crossword', 'keyword'].includes(slug)
     },
-    // Fetch every shown league's standings at once (Personal is hidden, so skip it),
-    // filling each leader in as soon as its response arrives.
+    // Current-period standings for all leagues in one request
     async loadStandings() {
-      await Promise.all(this.leaguesDisplayedInSidebar.map(async (league) => {
-        let overall = []
-        try {
-          const res = await axios.get(`/api/standings/${league.leagueid}`)
-          overall = res.data.overallStandings || []
-        } catch (err) {
-          console.error(err)
+      try {
+        const res = await axios.get('/api/standings/my')
+        const standings = {}
+        for (const [leagueId, s] of Object.entries(res.data.standings || {})) {
+          standings[leagueId] = { overall: s.overallStandings || [] }
         }
-        this.leagueStandings = { ...this.leagueStandings, [league.leagueid]: { overall } }
-      }))
+        this.leagueStandings = standings
+      } catch (err) {
+        console.error(err)
+        // Stop the loading placeholders: show "—" instead
+        this.leagueStandings = Object.fromEntries(
+          this.leaguesDisplayedInSidebar.map((l) => [l.leagueid, { overall: [] }])
+        )
+      }
     },
     getTopPlayer(leagueId) {
       const standings = this.leagueStandings[leagueId]?.overall
