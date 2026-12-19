@@ -13,6 +13,7 @@
       <button type="submit">Login</button>
     </form>
     <p v-if="error" class="error">{{ error }}</p>
+    <p class="signup-link">Don't have an account? <router-link to="/signup">Create one</router-link></p>
   </div>
 </template>
 
@@ -91,6 +92,9 @@ export default {
 }
 .error {
   color: red;
+  margin-top: 1rem;
+}
+.signup-link {
   margin-top: 1rem;
 }
 </style>

@@ -4,6 +4,25 @@
       <router-link :to="`/leagues/${league.leagueid}`" class="league-name">
         {{ league.name }}
       </router-link>
+      <!-- Which day the board shows; back goes a day earlier, forward stops at today -->
+      <div v-if="shownDate" class="day-nav">
+        <button
+          type="button"
+          class="day-btn"
+          aria-label="Previous day"
+          :disabled="!canGoBack"
+          @click="changeDay(-1)"
+        >‹</button>
+        <time class="day-label" :datetime="shownDate" aria-live="polite">{{ dateLabel }}</time>
+        <button
+          type="button"
+          class="day-btn"
+          aria-label="Next day"
+          :disabled="isToday"
+          @click="changeDay(1)"
+        >›</button>
+        <button v-if="!isToday" type="button" class="day-today" @click="goToToday">Today</button>
+      </div>
       <span class="league-meta">
         <button
           v-if="showSettings"
@@ -15,7 +34,8 @@
       </span>
     </div>
 
-    <div v-if="!standings" class="board-loading" aria-busy="true">
+    <p v-if="dayError" class="day-error" role="alert">{{ dayError }}</p>
+    <div v-else-if="!board" class="board-loading" aria-busy="true">
       <span v-for="n in 3" :key="n" class="skeleton-line"></span>
     </div>
     <div v-else-if="!rows.length" class="no-scores">No players yet</div>
@@ -25,7 +45,7 @@
           <tr>
             <th class="col-rank sticky-1">#</th>
             <th class="col-player sticky-2">Player</th>
-            <th class="col-pts" title="Today's points: the sum of each game's rank. Lowest wins the day.">Pts</th>
+            <th class="col-pts" title="Points for the day: the sum of each game's rank. Lowest wins the day.">Pts</th>
             <th
               v-for="game in games"
               :key="game.gameid"
@@ -34,7 +54,7 @@
             >
               {{ game.name }}
             </th>
-            <th class="col-played" title="Games played today">Played</th>
+            <th class="col-played" title="Games played that day">Played</th>
           </tr>
         </thead>
         <tbody>
@@ -120,7 +140,8 @@
 import axios from 'axios'
 import { scoreLabel, scoreHoverLines } from '../lib/statsUtils'
 
-// One league's scoreboard for today, built from an entry of GET /api/standings/my
+// One league's scoreboard for a day. Today comes from an entry of GET /api/standings/my
+// (the standings prop); earlier days are fetched from GET /api/standings/:leagueId/day.
 export default {
   name: 'LeagueBoard',
   props: {
@@ -134,8 +155,13 @@ export default {
   emits: ['settings'],
   data() {
     return {
-      // Today's comments, kept here so posts and deletes show without reloading standings
-      comments: [],
+      // A past day being shown (YYYY-MM-DD); null shows today from the standings prop
+      viewDate: null,
+      // Boards already fetched for past days: { date: standings for that day }
+      dayCache: {},
+      dayError: '',
+      // Comments changed here, by date, so posts and deletes show without reloading
+      localComments: {},
       // The open cell: { gameId, userId, gameName, username }
       selected: null,
       draft: '',
@@ -145,14 +171,49 @@ export default {
     }
   },
   watch: {
-    'standings.todayComments': {
-      immediate: true,
-      handler(list) {
-        this.comments = [...(list || [])]
-      }
+    // Fresh standings from the parent bring today's comments from the server
+    'standings.todayComments'() {
+      if (this.today) delete this.localComments[this.today]
     }
   },
   computed: {
+    // Today in Eastern time: the server's day when it sends one, else worked out here
+    // (an older or failed standings response has no date)
+    today() {
+      return (
+        this.standings?.date ||
+        new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date())
+      )
+    },
+    isToday() {
+      return !this.viewDate || this.viewDate === this.today
+    },
+    shownDate() {
+      return this.isToday ? this.today : this.viewDate
+    },
+    // The standings for the day shown; null while that day is loading
+    board() {
+      return this.isToday ? this.standings : this.dayCache[this.viewDate] || null
+    },
+    // No going back past the league's start
+    canGoBack() {
+      const start = this.standings?.startDate
+      return !!this.shownDate && (!start || this.shownDate > start)
+    },
+    // "Fri, Dec 19", or "Mon, Dec 15, 2025" in other years
+    dateLabel() {
+      const d = this.shownDate
+      if (!d) return ''
+      const [y, m, day] = d.split('-').map(Number)
+      const opts = { weekday: 'short', month: 'short', day: 'numeric' }
+      if (y !== Number(this.today?.slice(0, 4))) opts.year = 'numeric'
+      return new Date(y, m - 1, day).toLocaleDateString('en-US', opts)
+    },
+    comments() {
+      return this.localComments[this.shownDate] ?? this.board?.todayComments ?? []
+    },
     // { 'gameId:userId': number of comments }
     commentCounts() {
       const counts = {}
@@ -174,13 +235,13 @@ export default {
       return game ? this.cellLabel(game, sel.userId) : ''
     },
     games() {
-      return this.standings?.games || []
+      return this.board?.games || []
     },
     // { gameId: { userId: { score, adjusted, details } } } for today's scores;
     // adjusted is after the league's handicaps
     todayIndex() {
       const byGame = {}
-      for (const sc of this.standings?.todayScores || []) (byGame[sc.gameId] ||= {})[sc.userId] = sc
+      for (const sc of this.board?.todayScores || []) (byGame[sc.gameId] ||= {})[sc.userId] = sc
       return byGame
     },
     // One row per player, ordered by today's result. dayPoints is the sum of the
@@ -188,7 +249,7 @@ export default {
     // (one point per player); rank is their place for the day (ties share it).
     // Until someone in the league plays today there's nothing to rank.
     rows() {
-      const s = this.standings
+      const s = this.board
       if (!s) return []
       const gamePoints = s.todayGamePoints || {}
       const anyoneScored = (s.todayScores || []).length > 0
@@ -213,6 +274,41 @@ export default {
     }
   },
   methods: {
+    // YYYY-MM-DD shifted by a number of days
+    addDays(date, days) {
+      if (!date) return null
+      const d = new Date(`${date}T00:00:00Z`)
+      d.setUTCDate(d.getUTCDate() + days)
+      return d.toISOString().slice(0, 10)
+    },
+    changeDay(step) {
+      const target = this.addDays(this.shownDate, step)
+      if (!target) return
+      if (target >= this.today) return this.goToToday()
+      const start = this.standings?.startDate
+      if (start && target < start) return
+      this.showDay(target)
+    },
+    goToToday() {
+      this.showDay(null)
+    },
+    async showDay(date) {
+      this.viewDate = date
+      this.selected = null
+      this.dayError = ''
+      if (!date) return
+      // A day seen before shows at once and is refreshed, since late scores can still arrive
+      try {
+        const res = await axios.get(`/api/standings/${this.league.leagueid}/day`, { params: { date } })
+        this.dayCache[date] = res.data.standings
+        delete this.localComments[date]
+      } catch (err) {
+        // Only report it if that day is still the one being shown
+        if (this.viewDate === date) {
+          this.dayError = err.response?.data?.error || 'Could not load that day'
+        }
+      }
+    },
     isSelected(game, row) {
       return this.selected?.gameId === game.gameid && this.selected?.userId === row.userId
     },
@@ -238,15 +334,19 @@ export default {
       const sel = this.selected
       const body = this.draft.trim()
       if (!sel || !body || this.posting) return
+      // The day can change while the post is in flight, so pin it now
+      const date = this.shownDate
+      const before = this.comments
       this.posting = true
       this.commentError = ''
       try {
         const res = await axios.post(`/api/league/${this.league.leagueid}/comments`, {
           gameId: sel.gameId,
           userId: sel.userId,
+          date,
           body
         })
-        this.comments.push(res.data.comment)
+        this.localComments[date] = [...(this.localComments[date] ?? before), res.data.comment]
         this.draft = ''
       } catch (err) {
         this.commentError = err.response?.data?.error || 'Could not post the comment'
@@ -256,11 +356,13 @@ export default {
       }
     },
     async deleteComment(c) {
+      const date = this.shownDate
+      const before = this.comments
       this.deletingId = c.id
       this.commentError = ''
       try {
         await axios.delete(`/api/league/${this.league.leagueid}/comments/${c.id}`)
-        this.comments = this.comments.filter((x) => x.id !== c.id)
+        this.localComments[date] = (this.localComments[date] ?? before).filter((x) => x.id !== c.id)
       } catch (err) {
         this.commentError = err.response?.data?.error || 'Could not delete the comment'
       } finally {
@@ -293,7 +395,7 @@ export default {
     },
     cellStyle(game, userId) {
       // A game not played yet is shaded as the last-place rank it counts as
-      const rank = this.standings?.todayGamePoints?.[game.gameid]?.[userId]
+      const rank = this.board?.todayGamePoints?.[game.gameid]?.[userId]
       if (!rank || !game.color) return {}
       return this.shadeForRank(game.color, rank)
     },
@@ -329,11 +431,10 @@ export default {
 }
 .league-header {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   margin-bottom: 1rem;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.5rem 1rem;
 }
 .league-name {
   font-size: 1.25rem;
@@ -345,6 +446,7 @@ export default {
   text-decoration: underline;
 }
 .league-meta {
+  margin-left: auto;
   font-size: 0.85rem;
   color: #666;
   display: flex;
@@ -365,6 +467,56 @@ export default {
 }
 .settings-btn:hover {
   background: #f0f8f0;
+}
+/* Sits beside the league name */
+.day-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.day-btn {
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 1px solid #c8d6cc;
+  border-radius: 6px;
+  background: white;
+  color: #2d5a3d;
+  font: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.day-btn:hover:not(:disabled) {
+  background: #f0f8f0;
+}
+.day-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.day-label {
+  min-width: 6.5rem;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #2d5a3d;
+}
+.day-today {
+  margin-left: 0.25rem;
+  padding: 0.2rem 0.55rem;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: #4a7c59;
+  font: inherit;
+  font-size: 0.8rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.day-error {
+  color: #a33;
+  font-size: 0.85rem;
+  margin: 0.5rem 0;
 }
 .board-scroll {
   overflow-x: auto;

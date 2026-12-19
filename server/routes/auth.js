@@ -9,14 +9,35 @@ function sessionPayload(session) {
   };
 }
 
+// Password rule (keep in sync with client/src/views/Signup.vue):
+// at least 8 characters, with at least one letter and one number.
+function checkPassword(password) {
+  if (typeof password !== 'string' || password.length < 8) {
+    return 'Password must be at least 8 characters';
+  }
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    return 'Password must contain at least one letter and one number';
+  }
+  return null;
+}
+
 // supabase: service-role client for database/admin calls (never signed in).
 // newAuthClient: returns a fresh client for calls that create a user session.
 module.exports = function (supabase, newAuthClient) {
   const router = express.Router();
 
   router.post('/signup', async (req, res) => {
-    const { firstName, lastName, username, email, password } = req.body;
+    const { firstName, lastName, email, password } = req.body;
+    const username = typeof req.body.username === 'string' ? req.body.username.trim() : '';
     console.log('📩 Signup request for:', email);
+
+    if (!email || !username) {
+      return res.status(400).json({ error: 'Email and username are required' });
+    }
+    const passwordProblem = checkPassword(password);
+    if (passwordProblem) {
+      return res.status(400).json({ error: passwordProblem });
+    }
 
     // Step 1: Create a Supabase Auth user
     const { data: authUser, error: signupError } =
@@ -44,7 +65,13 @@ module.exports = function (supabase, newAuthClient) {
 
     if (insertError) {
       console.error('❌ DB insert error:', insertError.message);
-      return res.status(400).json({ error: insertError.message });
+      // Remove the auth user so the same email can sign up again after fixing the problem
+      const { error: cleanupError } = await supabase.auth.admin.deleteUser(authUser.user.id);
+      if (cleanupError) console.error('❌ Cleanup of auth user failed:', cleanupError.message);
+      const message = insertError.code === '23505'
+        ? 'That username is already taken'
+        : insertError.message;
+      return res.status(400).json({ error: message });
     }
 
     // Step 3: Sign the new user in so the app gets a session right away

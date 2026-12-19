@@ -497,7 +497,7 @@ module.exports = function (supabase) {
     }
   });
 
-  // Comments on a board cell: one player's score for one game today.
+  // Comments on a board cell: one player's score for one game on one day.
   // Any member can comment on any cell; only the author can delete a comment.
   router.post('/:id/comments', requireLeagueMember(supabase, 'id'), async (req, res) => {
     const { id: leagueId } = req.params;
@@ -507,7 +507,10 @@ module.exports = function (supabase) {
     if (!body) return res.status(400).json({ error: 'Comment is empty' });
     if (body.length > 500) return res.status(400).json({ error: 'Comments are limited to 500 characters' });
 
+    // The board day the comment is on: today unless given, never in the future
     const today = getEasternDate();
+    const day = req.body.date ?? today;
+    if (!DATE_RE.test(day) || day > today) return res.status(400).json({ error: 'Invalid date' });
     const [playerRes, gameRes] = await Promise.all([
       supabase.from('league_player').select('userid').eq('leagueid', leagueId).eq('userid', subjectUserId).limit(1),
       supabase
@@ -515,17 +518,17 @@ module.exports = function (supabase) {
         .select('id')
         .eq('leagueid', leagueId)
         .eq('gameid', gameId)
-        .lte('start_date', today)
-        .or(`end_date.is.null,end_date.gte.${today}`)
+        .lte('start_date', day)
+        .or(`end_date.is.null,end_date.gte.${day}`)
         .limit(1),
     ]);
     if (playerRes.error || gameRes.error) return res.status(500).json({ error: (playerRes.error || gameRes.error).message });
     if (!playerRes.data?.length) return res.status(400).json({ error: 'That player is not in this league' });
-    if (!gameRes.data?.length) return res.status(400).json({ error: 'That game is not in this league today' });
+    if (!gameRes.data?.length) return res.status(400).json({ error: 'That game was not in this league that day' });
 
     const { data, error } = await supabase
       .from('score_comment')
-      .insert([{ league_id: leagueId, game_id: gameId, subject_user_id: subjectUserId, date: today, author_id: req.userId, body }])
+      .insert([{ league_id: leagueId, game_id: gameId, subject_user_id: subjectUserId, date: day, author_id: req.userId, body }])
       .select(COMMENT_SELECT)
       .single();
     if (error) return res.status(500).json({ error: error.message });
