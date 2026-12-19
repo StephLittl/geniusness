@@ -62,7 +62,7 @@ export function formatMonth(key, withYear = true) {
 
 // ---- Scores ----
 
-const TIME_GAMES = ['crossword', 'mini-crossword', 'pyramid-scheme', 'keyword']
+const TIME_GAMES = ['crossword', 'mini-crossword', 'midi-crossword', 'pyramid-scheme', 'keyword']
 
 export function isTimeGame(game) {
   return TIME_GAMES.includes(game?.slug)
@@ -90,6 +90,27 @@ export function formatScore(value, game, { precise = false } = {}) {
 export function scoreLabel(value, game) {
   if (game?.slug === 'wordle' && Number(value) === 7) return 'X'
   return formatScore(Number(value), game)
+}
+
+// Hover text for one score on a board: the raw score when a handicap changed it,
+// and any details saved with it (Keyword mistakes, Quintumble hints, Bracket City wrong guesses).
+// s: { score, adjusted?, details? }. Returns lines to join, possibly empty.
+export function scoreHoverLines(s, game) {
+  const lines = []
+  const raw = Number(s.score)
+  const adjusted = s.adjusted == null ? raw : Number(s.adjusted)
+  if (Math.abs(adjusted - raw) > 1e-9) lines.push(`Raw score: ${scoreLabel(raw, game)}`)
+  const d = s.details || {}
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+  if (d.errors != null) lines.push(plural(d.errors, 'mistake'))
+  if (d.hints != null) lines.push(plural(d.hints, 'hint'))
+  if (d.wrong_guesses != null) lines.push(`${d.wrong_guesses} wrong ${d.wrong_guesses === 1 ? 'guess' : 'guesses'}`)
+  if (d.clues_peeked != null) lines.push(`${d.clues_peeked} ${d.clues_peeked === 1 ? 'clue' : 'clues'} peeked`)
+  if (d.answers_revealed != null) lines.push(`${d.answers_revealed} ${d.answers_revealed === 1 ? 'answer' : 'answers'} revealed`)
+  if (d.time != null && game?.slug === 'quintumble') {
+    lines.push(`Time: ${Math.floor(d.time / 60)}:${String(d.time % 60).padStart(2, '0')}`)
+  }
+  return lines
 }
 
 // Signed difference, e.g. "-0:12" or "+0.4"

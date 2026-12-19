@@ -26,3 +26,6 @@ yarn-error.log*
 # === Other ===
 .env
 .env.local
+
+# Generated from extension/ at build time
+client/public/geniusness-extension.zip

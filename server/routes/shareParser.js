@@ -13,6 +13,18 @@ function parseShareString(shareText, parser, gameSlug) {
     if (guesses != null && guesses >= 1 && guesses <= 6) return guesses;
   }
 
+  // NYT crosswords (daily, mini, midi): no share output; the extension sends
+  // "Crossword ... solved in M:SS" (or H:MM:SS). Score = solve time in seconds.
+  const isCrossword = ['crossword', 'mini-crossword', 'midi-crossword'].includes(gameSlug);
+  if (isCrossword && shareText && typeof shareText === 'string') {
+    const m = shareText.match(/solved[^\n]*?\bin\s+(\d{1,2}(?::\d{2}){1,2})\b/i) ||
+      shareText.trim().match(/^(\d{1,2}(?::\d{2}){1,2})$/);
+    if (m) {
+      const seconds = m[1].split(':').reduce((total, n) => total * 60 + parseInt(n, 10), 0);
+      if (seconds > 0) return seconds;
+    }
+  }
+
   // Keyword: no share output; score = time (seconds) + errors * 10. Accept "Time: X, Errors: Y" or "X,Y"
   if (gameSlug === 'keyword' && shareText && typeof shareText === 'string') {
     const timeErr = shareText.match(/Time:\s*(\d+)\s*,\s*Errors:\s*(\d+)/i) ||
@@ -117,6 +129,7 @@ function parseShareString(shareText, parser, gameSlug) {
       if (gameSlug === 'bracket-city') {
         const scorePatterns = [
           /Total Score:\s*(\d+(?:\.\d+)?)/i,
+          /^\s*Score\s*\n\s*(\d+(?:\.\d+)?)\s*pts\b/im,  // results screen: "Score" then "98.0 pts"
           /Score:\s*(\d+(?:\.\d+)?)/i,
           /score is\s*(\d+(?:\.\d+)?)/i,
           /(\d+(?:\.\d+)?)\s*points?/i,
@@ -194,6 +207,39 @@ function parseShareString(shareText, parser, gameSlug) {
   return null;
 }
 
+// Facts beyond the score that other players see when they hover over it, or null.
+// Keyword: { errors, time } from "Time: X, Errors: Y". Quintumble: { hints, time } from
+// "🎯 87  🟪 2  ⌛ 3:15", where 🟪 is the number of letters revealed. Bracket City:
+// { wrong_guesses, clues_peeked, answers_revealed } from the Atlantic's share lines
+// ("Wrong guesses: 1", "Peeks: 0", "Answers Revealed: 0").
+function parseDetails(shareText, gameSlug) {
+  if (typeof shareText !== 'string') return null;
+  if (gameSlug === 'keyword') {
+    const m = shareText.match(/Time:\s*(\d+).*?Errors:\s*(\d+)/is) || shareText.trim().match(/^(\d+)\s*,\s*(\d+)$/);
+    if (m) return { time: parseInt(m[1], 10), errors: parseInt(m[2], 10) };
+  }
+  if (gameSlug === 'quintumble') {
+    const hints = shareText.match(/🟪\s*(\d+)/u);
+    const clock = shareText.match(/⌛\s*(\d+):(\d{2})/u);
+    const details = {};
+    if (hints) details.hints = parseInt(hints[1], 10);
+    if (clock) details.time = parseInt(clock[1], 10) * 60 + parseInt(clock[2], 10);
+    if (Object.keys(details).length) return details;
+  }
+  if (gameSlug === 'bracket-city') {
+    const count = (re) => { const m = shareText.match(re); return m ? parseInt(m[1], 10) : null; };
+    const details = {};
+    const wrong = count(/Wrong guess(?:es)?:\s*(\d+)/i);
+    const peeked = count(/(?:Peeks|Clues Peeked):\s*(\d+)/i);
+    const revealed = count(/Answers Revealed:\s*(\d+)/i);
+    if (wrong != null) details.wrong_guesses = wrong;
+    if (peeked != null) details.clues_peeked = peeked;
+    if (revealed != null) details.answers_revealed = revealed;
+    if (Object.keys(details).length) return details;
+  }
+  return null;
+}
+
 module.exports = function (supabase) {
   const router = express.Router();
 
@@ -217,7 +263,7 @@ module.exports = function (supabase) {
       
       let score = null;
       
-      if (gameSlug === 'wordle' || gameSlug === 'keyword') {
+      if (['wordle', 'keyword', 'crossword', 'mini-crossword', 'midi-crossword'].includes(gameSlug)) {
         score = parseShareString(shareText, parser, gameSlug);
       }
       if ((score === null || isNaN(score)) && !parserRes.error && parser) {
@@ -269,7 +315,7 @@ module.exports = function (supabase) {
         return res.status(400).json({ error: 'Could not extract score from share text' });
       }
 
-      res.json({ score });
+      res.json({ score, details: parseDetails(shareText, gameSlug) });
     } catch (err) {
       console.error('Parse error:', err);
       res.status(500).json({ error: err.message });

@@ -10,4 +10,11 @@ function getEasternDate() {
   return formatter.format(now);
 }
 
-module.exports = { getEasternDate };
+// Date string (YYYY-MM-DD) shifted by a number of days
+function addDays(dateStr, days) {
+  const d = new Date(dateStr + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+module.exports = { getEasternDate, addDays };

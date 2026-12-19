@@ -3,6 +3,7 @@ const { generateInviteCode } = require('../lib/inviteCode');
 const wordleWords = require('../lib/wordleWords');
 const { getEasternDate } = require('../lib/dateUtils');
 const { requireLeagueMember } = require('../lib/access');
+const { COMMENT_SELECT, formatComment } = require('../lib/comments');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -406,6 +407,142 @@ module.exports = function (supabase) {
       console.error(err);
       res.status(500).json({ error: err.message });
     }
+  });
+
+  // Handicaps: per player and game, a score multiplier for each day of the week,
+  // within a date range. day_multipliers keys are "0"-"6" (Sun-Sat); missing = 1.0.
+  router.get('/:id/handicaps', requireLeagueMember(supabase, 'id'), async (req, res) => {
+    const { data, error } = await supabase
+      .from('league_handicap')
+      .select('id, user_id, game_id, start_date, end_date, day_multipliers')
+      .eq('league_id', req.params.id)
+      .order('start_date', { ascending: true });
+    if (error) return res.status(500).json({ error: error.message });
+    res.json({ handicaps: data || [] });
+  });
+
+  // Replace the league's handicaps with the given list. Items with an id update
+  // that row; items without one are created; rows left out are deleted.
+  router.put('/:id/handicaps', requireLeagueMember(supabase, 'id'), async (req, res) => {
+    const { id: leagueId } = req.params;
+    const { handicaps } = req.body;
+    if (!Array.isArray(handicaps)) return res.status(400).json({ error: 'Missing handicaps array' });
+
+    try {
+      const [existingRes, playersRes] = await Promise.all([
+        supabase.from('league_handicap').select('id, user_id').eq('league_id', leagueId),
+        supabase.from('league_player').select('userid').eq('leagueid', leagueId),
+      ]);
+      if (existingRes.error) throw existingRes.error;
+      if (playersRes.error) throw playersRes.error;
+      const existing = existingRes.data || [];
+      const existingIds = new Set(existing.map((h) => h.id));
+      // Players who have left keep any handicaps they already had
+      const allowedUsers = new Set([
+        ...(playersRes.data || []).map((p) => p.userid),
+        ...existing.map((h) => h.user_id),
+      ]);
+
+      const rows = [];
+      for (const h of handicaps) {
+        if (h.id && !existingIds.has(h.id)) return res.status(400).json({ error: 'Unknown handicap' });
+        if (!allowedUsers.has(h.userId)) return res.status(400).json({ error: 'Each handicap needs a player in this league' });
+        if (!h.gameId) return res.status(400).json({ error: 'Each handicap needs a game' });
+        if (!DATE_RE.test(h.startDate || '')) return res.status(400).json({ error: 'Each handicap needs a start date' });
+        if (h.endDate && !DATE_RE.test(h.endDate)) return res.status(400).json({ error: 'Invalid handicap end date' });
+        if (h.endDate && h.endDate < h.startDate) return res.status(400).json({ error: 'A handicap cannot end before it starts' });
+
+        const dayMultipliers = {};
+        for (const [day, value] of Object.entries(h.dayMultipliers || {})) {
+          if (value === null || value === '') continue;
+          const n = Number(value);
+          if (!/^[0-6]$/.test(day) || !Number.isFinite(n) || n <= 0) {
+            return res.status(400).json({ error: 'Multipliers must be numbers above 0' });
+          }
+          if (n !== 1) dayMultipliers[day] = n;
+        }
+        if (!Object.keys(dayMultipliers).length) {
+          return res.status(400).json({ error: 'Each handicap needs a multiplier other than 1 on at least one day' });
+        }
+
+        rows.push({
+          ...(h.id ? { id: h.id } : {}),
+          league_id: leagueId,
+          user_id: h.userId,
+          game_id: h.gameId,
+          start_date: h.startDate,
+          end_date: h.endDate || null,
+          day_multipliers: dayMultipliers,
+        });
+      }
+
+      const keep = new Set(rows.filter((r) => r.id).map((r) => r.id));
+      const toDelete = [...existingIds].filter((id) => !keep.has(id));
+      if (toDelete.length) {
+        const { error } = await supabase.from('league_handicap').delete().in('id', toDelete);
+        if (error) throw error;
+      }
+      for (const row of rows) {
+        const { id, ...fields } = row;
+        const { error } = id
+          ? await supabase.from('league_handicap').update(fields).eq('id', id).eq('league_id', leagueId)
+          : await supabase.from('league_handicap').insert([fields]);
+        if (error) throw error;
+      }
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Comments on a board cell: one player's score for one game today.
+  // Any member can comment on any cell; only the author can delete a comment.
+  router.post('/:id/comments', requireLeagueMember(supabase, 'id'), async (req, res) => {
+    const { id: leagueId } = req.params;
+    const { gameId, userId: subjectUserId } = req.body;
+    const body = typeof req.body.body === 'string' ? req.body.body.trim() : '';
+    if (!gameId || !subjectUserId) return res.status(400).json({ error: 'Missing game or player' });
+    if (!body) return res.status(400).json({ error: 'Comment is empty' });
+    if (body.length > 500) return res.status(400).json({ error: 'Comments are limited to 500 characters' });
+
+    const today = getEasternDate();
+    const [playerRes, gameRes] = await Promise.all([
+      supabase.from('league_player').select('userid').eq('leagueid', leagueId).eq('userid', subjectUserId).limit(1),
+      supabase
+        .from('league_game')
+        .select('id')
+        .eq('leagueid', leagueId)
+        .eq('gameid', gameId)
+        .lte('start_date', today)
+        .or(`end_date.is.null,end_date.gte.${today}`)
+        .limit(1),
+    ]);
+    if (playerRes.error || gameRes.error) return res.status(500).json({ error: (playerRes.error || gameRes.error).message });
+    if (!playerRes.data?.length) return res.status(400).json({ error: 'That player is not in this league' });
+    if (!gameRes.data?.length) return res.status(400).json({ error: 'That game is not in this league today' });
+
+    const { data, error } = await supabase
+      .from('score_comment')
+      .insert([{ league_id: leagueId, game_id: gameId, subject_user_id: subjectUserId, date: today, author_id: req.userId, body }])
+      .select(COMMENT_SELECT)
+      .single();
+    if (error) return res.status(500).json({ error: error.message });
+    res.status(201).json({ comment: formatComment(data) });
+  });
+
+  router.delete('/:id/comments/:commentId', requireLeagueMember(supabase, 'id'), async (req, res) => {
+    const { data, error } = await supabase
+      .from('score_comment')
+      .delete()
+      .eq('id', req.params.commentId)
+      .eq('league_id', req.params.id)
+      .eq('author_id', req.userId)
+      .select('id');
+    if (error) return res.status(500).json({ error: error.message });
+    if (!data?.length) return res.status(404).json({ error: 'Comment not found' });
+    res.json({ success: true });
   });
 
   router.post('/join', async (req, res) => {

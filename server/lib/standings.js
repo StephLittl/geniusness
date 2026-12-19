@@ -22,7 +22,7 @@ async function loadScores(supabase, userIds, gameIds, from, to) {
   const rows = await fetchAll(() => {
     let q = supabase
       .from('scores')
-      .select('id, user_id, game_id, date, score')
+      .select('id, user_id, game_id, date, score, details')
       .in('user_id', userIds)
       .in('game_id', gameIds);
     if (from) q = q.gte('date', from);
@@ -61,6 +61,21 @@ async function loadHandicaps(supabase, leagueId, from, to) {
   return data || [];
 }
 
+// The handicap multiplier for one player's score in a game on a date (1 when none applies).
+function handicapMultiplier(handicaps, userId, gameId, date) {
+  const h = handicaps.find(
+    (x) =>
+      x.user_id === userId &&
+      x.game_id === gameId &&
+      date >= x.start_date &&
+      (x.end_date == null || date <= x.end_date)
+  );
+  if (!h) return 1;
+  const [y, m, d] = date.split('-').map(Number);
+  const mult = h.day_multipliers?.[String(new Date(y, m - 1, d).getDay())];
+  return mult != null ? Number(mult) : 1;
+}
+
 // Tied items share a rank, and the next rank skips past them (1, 1, 3).
 // rankedItems must already be sorted best-first.
 function assignPoints(rankedItems, getScore) {
@@ -91,21 +106,8 @@ function computeStandings({ scores, leagueGames, userIds, userMap, handicaps }) 
       .filter((lg) => lg.start_date <= date && (!lg.end_date || lg.end_date >= date))
       .map((lg) => lg.gameid);
 
-  const getDayOfWeek = (dateStr) => {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    return new Date(y, m - 1, d).getDay();
-  };
-  const getAdjustedScore = (s, date) => {
-    const h = handicaps.find(
-      (x) =>
-        x.user_id === s.user_id &&
-        x.game_id === s.game_id &&
-        date >= x.start_date &&
-        (x.end_date == null || date <= x.end_date)
-    );
-    const mult = h?.day_multipliers?.[String(getDayOfWeek(date))];
-    return Number(s.score) * (mult != null ? Number(mult) : 1);
-  };
+  const getAdjustedScore = (s, date) =>
+    Number(s.score) * handicapMultiplier(handicaps, s.user_id, s.game_id, date);
 
   const scoresByDate = {};
   for (const s of scores) (scoresByDate[s.date] ||= []).push(s);
@@ -182,12 +184,14 @@ async function standingsForRanges(supabase, leagueId, ranges, ctx = null) {
     const inRange = scores.filter((s) => (!from || s.date >= from) && (!to || s.date <= to));
     standings[name] = computeStandings({ ...ctx, scores: inRange, handicaps });
   }
-  return { league: ctx.league, standings, scores };
+  return { league: ctx.league, standings, scores, handicaps };
 }
 
 module.exports = {
   fetchAll,
   loadScores,
+  loadHandicaps,
+  handicapMultiplier,
   loadLeagueContext,
   computeStandings,
   standingsForRanges,

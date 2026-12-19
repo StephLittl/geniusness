@@ -38,7 +38,7 @@ ON CONFLICT (game_id) DO UPDATE SET
 
 -- Quintumble: Extract score from "🎯 98"
 INSERT INTO game_share_parsers (game_id, pattern_type, pattern, score_path)
-SELECT gameid, 'regex', '🎯\\s*(\\d+)', '1'
+SELECT gameid, 'regex', '🎯\s*(\d+)', '1'
 FROM games WHERE slug = 'quintumble'
 ON CONFLICT (game_id) DO UPDATE SET
   pattern_type = EXCLUDED.pattern_type,
@@ -56,7 +56,7 @@ ON CONFLICT (game_id) DO UPDATE SET
 
 -- Pyramid Scheme: Extract time from "Solved on Expert Mode in 0:08"
 INSERT INTO game_share_parsers (game_id, pattern_type, pattern, score_path)
-SELECT gameid, 'regex', 'Solved on Expert Mode in (\\d+):(\\d+)', 'time_mm_ss'
+SELECT gameid, 'regex', 'Solved on Expert Mode in (\d+):(\d+)', 'time_mm_ss'
 FROM games WHERE slug = 'pyramid-scheme'
 ON CONFLICT (game_id) DO UPDATE SET
   pattern_type = EXCLUDED.pattern_type,
@@ -65,7 +65,7 @@ ON CONFLICT (game_id) DO UPDATE SET
 
 -- Bracket City: Extract score from "Total Score: 98.0"
 INSERT INTO game_share_parsers (game_id, pattern_type, pattern, score_path)
-SELECT gameid, 'regex', 'Total Score:\\s*(\\d+(?:\\.\\d+)?)', '1'
+SELECT gameid, 'regex', 'Total Score:\s*(\d+(?:\.\d+)?)', '1'
 FROM games WHERE slug = 'bracket-city'
 ON CONFLICT (game_id) DO UPDATE SET
   pattern_type = EXCLUDED.pattern_type,

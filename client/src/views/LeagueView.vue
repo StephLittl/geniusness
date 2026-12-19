@@ -123,8 +123,12 @@
                     :key="date"
                     class="score-cell"
                     :style="getScoreCellStyle(section.gameId, section.gameColor, date, row)"
+                    :title="cellHover(section, row, date)"
                   >
-                    <span v-if="row.scores[date] !== undefined">{{ row.scores[date] }}</span>
+                    <span
+                      v-if="row.scores[date] !== undefined"
+                      :class="{ 'has-hover': cellHover(section, row, date) }"
+                    >{{ scoreLabel(row.scores[date].adjusted, section.game) }}</span>
                     <span v-else class="empty-cell">—</span>
                   </td>
                 </tr>
@@ -144,6 +148,7 @@
 import { useRoute } from 'vue-router'
 import { useUserStore } from '../store/userStore'
 import axios from 'axios'
+import { scoreLabel, scoreHoverLines } from '../lib/statsUtils'
 import LeagueSettings from '../components/LeagueSettings.vue'
 
 export default {
@@ -251,12 +256,17 @@ export default {
         .sort()
         .reverse()
     },
-    // scores indexed as { gameId: { userId: { date: score } } }, built in one pass
+    // scores indexed as { gameId: { userId: { date: { score, adjusted, details } } } }.
+    // adjusted is after this league's handicaps; it is what the grid shows and ranks.
     scoreIndex() {
       const idx = {}
       for (const s of this.scores) {
         const byUser = (idx[s.game_id] ||= {})
-        ;(byUser[s.user_id] ||= {})[this.normalizeDate(s.date)] = s.score
+        ;(byUser[s.user_id] ||= {})[this.normalizeDate(s.date)] = {
+          score: Number(s.score),
+          adjusted: s.adjusted == null ? Number(s.score) : Number(s.adjusted),
+          details: s.details || null
+        }
       }
       return idx
     },
@@ -267,6 +277,7 @@ export default {
         gameId: game.gameid,
         gameName: game.name,
         gameColor: game.color,
+        game,
         scoreType: game.score_type || 'lower_better',
         playerRows: this.league.players.map(player => ({
           key: `${player.user_id}-${game.gameid}`,
@@ -284,7 +295,7 @@ export default {
         out[section.gameId] = {}
         for (const date of this.dateColumns) {
           const entries = section.playerRows
-            .map(row => ({ key: row.key, score: row.scores[date] }))
+            .map(row => ({ key: row.key, score: row.scores[date]?.adjusted }))
             .filter(e => e.score !== undefined)
           entries.sort((a, b) =>
             isLowerBetter
@@ -313,6 +324,20 @@ export default {
       ])
     }
     this.loading = false
+  },
+  mounted() {
+    // Scores sent from the extension land while this tab is in the background:
+    // refresh the board (for the period being viewed) when the user comes back to it
+    this._onVisible = () => {
+      if (document.visibilityState === 'visible' && this.league && !this.loading) {
+        this.fetchScores()
+        if (!this.isPersonalLeague) this.fetchAllStandings()
+      }
+    }
+    document.addEventListener('visibilitychange', this._onVisible)
+  },
+  beforeUnmount() {
+    document.removeEventListener('visibilitychange', this._onVisible)
   },
   methods: {
     // After settings change: league, then its scores and standings for the current period
@@ -414,6 +439,16 @@ export default {
       const [, month, day] = s.split('-').map(Number)
       if (!month || !day) return s
       return `${month}/${day}`
+    },
+    scoreLabel(value, game) {
+      return scoreLabel(value, game)
+    },
+    // Raw score (when a handicap changed it) and details like mistakes or hints
+    cellHover(section, row, date) {
+      const s = row.scores[date]
+      if (!s) return ''
+      const lines = scoreHoverLines(s, section.game)
+      return lines.length ? lines.join('\n') : null
     },
     getScoreCellStyle(gameId, gameColor, date, row) {
       const ranks = this.rankByGameAndDate[gameId]?.[date]
@@ -740,6 +775,12 @@ export default {
 }
 .empty-cell {
   color: #999;
+}
+/* Something to see on hover: raw score before handicap, mistakes, hints */
+.has-hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
 }
 /* Standings at top: short leaderboard + last month in corner */
 .standings-top {

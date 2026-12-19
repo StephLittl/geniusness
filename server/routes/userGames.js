@@ -42,13 +42,23 @@ module.exports = function (supabase) {
     const leagueGameIdsSet = new Set(leagueGameIds);
     const combinedGameIds = new Set([...userGameIds, ...leagueGameIdsSet]);
     
+    // The user's saved order; games missing from it go last, by name
+    const { data: userRow } = await supabase
+      .from('users')
+      .select('game_order')
+      .eq('user_id', userId)
+      .maybeSingle();
+    const position = new Map((userRow?.game_order || []).map((id, i) => [id, i]));
+    const rank = g => (position.has(g.gameid) ? position.get(g.gameid) : Infinity);
+
     const games = (allGames || [])
       .filter(g => combinedGameIds.has(g.gameid))
       .map(g => ({
         ...g,
         inUserGames: userGameIds.has(g.gameid),
         inLeagueGames: leagueGameIdsSet.has(g.gameid)
-      }));
+      }))
+      .sort((a, b) => rank(a) - rank(b) || (a.name || '').localeCompare(b.name || ''));
     
     res.json({ games });
   });
@@ -63,6 +73,21 @@ module.exports = function (supabase) {
     const { error } = await supabase
       .from('user_games')
       .upsert(rows, { onConflict: 'user_id,game_id' });
+    if (error) return res.status(400).json({ error: error.message });
+    res.json({ success: true });
+  });
+
+  // Save the order the user's games are shown in
+  router.put('/:userId/order', requireSelf, async (req, res) => {
+    const { userId } = req.params;
+    const { gameIds } = req.body;
+    if (!Array.isArray(gameIds) || !gameIds.every(id => typeof id === 'string')) {
+      return res.status(400).json({ error: 'gameIds must be an array of game ids' });
+    }
+    const { error } = await supabase
+      .from('users')
+      .update({ game_order: [...new Set(gameIds)] })
+      .eq('user_id', userId);
     if (error) return res.status(400).json({ error: error.message });
     res.json({ success: true });
   });

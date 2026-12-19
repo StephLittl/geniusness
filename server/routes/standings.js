@@ -2,7 +2,8 @@ const express = require('express');
 const { requireLeagueMember } = require('../lib/access');
 const { getScoreDateRange } = require('../lib/periods');
 const { getEasternDate } = require('../lib/dateUtils');
-const { loadLeagueContext, standingsForRanges } = require('../lib/standings');
+const { loadComments } = require('../lib/comments');
+const { loadLeagueContext, standingsForRanges, handicapMultiplier } = require('../lib/standings');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -36,9 +37,10 @@ module.exports = function (supabase) {
           const ctx = await loadLeagueContext(supabase, leagueid);
           if (!ctx) return null;
           const range = getScoreDateRange(ctx.league, 0, today);
-          const r = await standingsForRanges(
-            supabase, leagueid, { current: range, today: { from: today, to: today } }, ctx
-          );
+          const [r, todayComments] = await Promise.all([
+            standingsForRanges(supabase, leagueid, { current: range, today: { from: today, to: today } }, ctx),
+            loadComments(supabase, leagueid, today),
+          ]);
 
           // How many of today's league games each player has a score for
           const activeToday = ctx.leagueGames.filter(
@@ -50,7 +52,13 @@ module.exports = function (supabase) {
           for (const s of r.scores) {
             if (s.date !== today || !gamesToday.has(s.game_id) || !(s.user_id in playedToday)) continue;
             playedToday[s.user_id]++;
-            todayScores.push({ userId: s.user_id, gameId: s.game_id, score: s.score });
+            todayScores.push({
+              userId: s.user_id,
+              gameId: s.game_id,
+              score: s.score,
+              adjusted: Number(s.score) * handicapMultiplier(r.handicaps, s.user_id, s.game_id, today),
+              details: s.details || null,
+            });
           }
           // { gameId: { userId: points } } for today (1 = best, handicaps applied)
           const todayGamePoints = Object.fromEntries(
@@ -69,6 +77,7 @@ module.exports = function (supabase) {
               )
               .map(({ games: g }) => ({ gameid: g.gameid, name: g.name, slug: g.slug, color: g.color, score_type: g.score_type })),
             todayScores,
+            todayComments,
             todayGamePoints,
             playedToday,
             // Points each player earns for today so far (today's rank on summed game points)

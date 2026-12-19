@@ -66,7 +66,12 @@ async function apiFetch(path, options = {}) {
 
 async function getGameIdBySlug(slug) {
   const res = await apiFetch('/api/league/games');
-  if (!res.ok) throw new Error('Failed to fetch games list');
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    let detail = body.slice(0, 200);
+    try { detail = JSON.parse(body).error || detail; } catch (_) {}
+    throw new Error(`Failed to fetch games list (${res.status} from ${res.url})${detail ? ': ' + detail : ''}`);
+  }
   const data = await res.json();
   const games = data.games || [];
   const game = games.find((g) => (g.slug || '').toLowerCase() === slug.toLowerCase());
@@ -75,7 +80,7 @@ async function getGameIdBySlug(slug) {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'GENIUSNESS_SUBMIT_SCORE') {
-    const { shareText, gameSlug } = message.payload || {};
+    const { shareText, gameSlug, date } = message.payload || {};
     (async () => {
       try {
         const { apiBaseUrl, accessToken } = await getStorage();
@@ -110,14 +115,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const dailyRes = await apiFetch('/api/scores/daily', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ game_id: gameId, score }),
+          body: JSON.stringify({ game_id: gameId, score, details: parseData.details || null, ...(date ? { date } : {}) }),
         });
         const dailyData = await dailyRes.json();
         if (!dailyRes.ok) {
           sendResponse({ ok: false, error: dailyData.error || 'Failed to save score.' });
           return;
         }
-        sendResponse({ ok: true, score });
+        sendResponse({ ok: true, score, date: dailyData.score && dailyData.score.date });
       } catch (err) {
         sendResponse({ ok: false, error: err.message || 'Network or server error.' });
       }

@@ -5,7 +5,9 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "concurrently \"npm run dev --prefix client\" \"node --watch server/server.js\""
+    "dev": "concurrently \"npm run dev --prefix client\" \"node --watch server/server.js\"",
+    "build": "npm install --prefix client --include=dev && npm run build --prefix client && npm install --prefix server --omit=dev",
+    "start": "node server/server.js"
   },
   "keywords": [],
   "author": "",
@@ -15,5 +17,8 @@
   },
   "dependencies": {
     "vue-router": "^4.5.1"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

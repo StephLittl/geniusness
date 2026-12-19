@@ -47,6 +47,21 @@ app.use('/api/user-games', userGamesRoutes(supabase));
 app.use('/api/standings', standingsRoutes(supabase));
 app.use('/api/share-parser', shareParserRoutes(supabase));
 
+// In production the built Vue app (client/dist) is served from this same
+// server, so the site and the API share one domain. Unknown /api paths get a
+// 404; any other path gets index.html so Vue Router can handle it.
+const path = require('path');
+const fs = require('fs');
+const clientDist = path.join(__dirname, '..', 'client', 'dist');
+if (fs.existsSync(clientDist)) {
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+  app.use(express.static(clientDist));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    res.sendFile(path.join(clientDist, 'index.html'));
+  });
+}
+
 app.listen(port, () => {
   console.log(`Server running on port ${port}`);
 });

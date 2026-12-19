@@ -143,6 +143,7 @@ create table if not exists scores (
   game_id uuid not null references games(gameid) on delete cascade,
   date date not null,
   score numeric not null,
+  details jsonb, -- shown on hover, e.g. {"errors": 2} for Keyword, {"hints": 1} for Quintumble
   created_at timestamptz default now(),
   unique (user_id, game_id, date)
 );

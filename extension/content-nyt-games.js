@@ -14,8 +14,9 @@
     { pathPrefix: '/games/letter-boxed', slug: 'letter-boxed' },
     { pathPrefix: '/games/vertex', slug: 'vertex' },
     { pathPrefix: '/games/sudoku', slug: 'sudoku' },
-    { pathPrefix: '/games/mini-crossword', slug: 'mini-crossword' },
-    { pathPrefix: '/games/crossword', slug: 'crossword' },
+    { pathPrefix: '/crosswords/game/daily', slug: 'crossword' },
+    { pathPrefix: '/crosswords/game/mini', slug: 'mini-crossword' },
+    { pathPrefix: '/crosswords/game/midi', slug: 'midi-crossword' },
     { pathPrefix: '/games/tiles', slug: 'tiles' },
     // Other publishers
     { host: 'theatlantic.com', pathPrefix: '/games/bracket-city', slug: 'bracket-city' },
@@ -146,7 +147,9 @@
           const states = top && top.states;
           if (states == null) continue;
           const isArr = Array.isArray(states);
-          const list = isArr ? states : (typeof states === 'object' ? Object.values(states) : []);
+          const list = (isArr ? states : (typeof states === 'object' ? Object.values(states) : []))
+            .slice().sort((a, b) => String((b && b.printDate) || '').localeCompare(String((a && a.printDate) || '')));
+          if (list.length && list[0] && list[0].printDate) list.length = 1; // only the newest puzzle counts
           for (let j = 0; j < list.length; j++) {
             const entry = list[j];
             if (!entry || typeof entry !== 'object') continue;
@@ -267,14 +270,31 @@
   /** Returns true when the page shows a finished game (share text or Keyword time/errors). */
   function isGameComplete(slug) {
     const body = document.body && document.body.innerText;
+
+    // Bracket City: only once the results screen ("YOUR SCORE" ... "Score 98.0 pts") is showing
+    if (slug === 'bracket-city') return readBracketCityResult() != null;
+
+    // Quintumble: only while its game-over panel is open after a solved game
+    if (slug === 'quintumble') {
+      const panel = document.getElementById('gameOverContainer');
+      return !!(panel && panel.classList.contains('visible') && tryGetQuintumbleShareText());
+    }
+
+    // Crosswords: solved state comes from NYT's own stats API (checked in the background, cached)
+    if (CROSSWORD_TYPES[slug]) {
+      refreshCrosswordResult(slug);
+      return crosswordResult != null || tryGetCrosswordTimeFromDOM() != null;
+    }
     
-    // Keyword: only show in the game iframe, and only when time+guesses are visible
+    // Keyword: only in the game iframe, and only on the results view. The top bar
+    // ("00:22Guesses: 7/Avg. 10") shows time and guesses all game; the results add a
+    // line of its own reading "7 guesses".
     if (slug === 'keyword') {
       if (!isKeywordIframe()) return false;  // Parent page: no button (iframe will show it)
       if (!body) return false;
-      const hasTime = /\d{2}:\d{2}/i.test(body);
-      const hasGuesses = /guesses?[:\s]+\d+/i.test(body) || /\d+\s*guesses?/i.test(body);
-      return hasTime && hasGuesses;
+      const hasTime = /\d{2}:\d{2}/.test(body);
+      const hasResultLine = /^\s*\d+ guesses?\s*$/im.test(body);
+      return hasTime && hasResultLine;
     }
     
     // Wordle: require results-only indicators (no "Share" alone – that's in the page header). Any one of these means the results view is visible.
@@ -379,6 +399,283 @@
     return null;
   }
 
+  // ---- Puzzle dates ----
+  // Scores are saved under the puzzle's own date where the page says what it is, not the day
+  // the button is clicked: Wordle, Connections and Strands change at the player's local
+  // midnight, and the crosswords come out the evening before. The server accepts dates
+  // within a day of today (Eastern).
+
+  // NYT games keep progress in localStorage as "games-state-<game>/<NYT user id>" (or
+  // "/ANON" when signed out): { states: [{ printDate: "2026-12-18", data: {...} }] }.
+  // Each game marks a finished puzzle its own way; Spelling Bee has no end, so any counts.
+  const NYT_STATE_GAMES = {
+    wordle: { key: 'wordleV2', done: (d) => d.status === 'WIN' || d.status === 'FAIL' },
+    connections: { key: 'connections', done: (d) => !!d.puzzleComplete },
+    strands: { key: 'strands', done: (d) => !!d.isSolved },
+    'spelling-bee': { key: 'spelling_bee', done: () => true },
+  };
+
+  /** The newest finished puzzle's printDate from NYT's saved progress, or null. */
+  function nytSavedPuzzleDate(slug) {
+    const game = NYT_STATE_GAMES[slug];
+    if (!game) return null;
+    const prefix = 'games-state-' + game.key + '/';
+    let newest = null;
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(prefix)) continue;
+        const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+        for (const st of (parsed && Array.isArray(parsed.states) ? parsed.states : [])) {
+          if (!st || !/^\d{4}-\d{2}-\d{2}$/.test(st.printDate || '') || !game.done(st.data || {})) continue;
+          if (!newest || st.printDate > newest) newest = st.printDate;
+        }
+      }
+    } catch (_) {}
+    return newest;
+  }
+
+  /** "Dec 18, 2026" (as Quintumble's share text has it) as YYYY-MM-DD, or null. */
+  function shortDateToIso(text) {
+    const m = String(text || '').match(/\b([A-Z][a-z]{2})[a-z]* (\d{1,2}), (\d{4})\b/);
+    if (!m) return null;
+    const month = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m[1].toLowerCase());
+    return month < 0 ? null : m[3] + '-' + String(month + 1).padStart(2, '0') + '-' + String(m[2]).padStart(2, '0');
+  }
+
+  /** The puzzle's own date for a game, when the page tells us; otherwise null (the server uses today). */
+  function puzzleDateFor(slug, shareText) {
+    if (CROSSWORD_TYPES[slug]) return crosswordScoreDate();
+    if (slug === 'bracket-city') return bracketCityPuzzleDate((document.body && document.body.innerText) || '');
+    if (slug === 'quintumble') return shortDateToIso(shareText);
+    return nytSavedPuzzleDate(slug);
+  }
+
+  // ---- Bracket City (The Atlantic) ----
+  // The results screen reads, one item per line:
+  //   "December 18, 1999: <on this day fact>" ... "YOUR SCORE" ... "Score" "98.0 pts"
+  //   "Wrong Guesses" "1" "Clues Peeked" "0" "Answers Revealed" "0"
+  // The puzzle date is in the URL (?date=2026-12-18); failing that, the "on this day" fact is
+  // for the puzzle's month and day.
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+  /** The number on the line after a label ("Wrong Guesses\n1"), or null. */
+  function numberAfterLabel(text, label) {
+    const m = text.match(new RegExp('^\\s*' + label + '\\s*\\n\\s*(\\d+(?:\\.\\d+)?)', 'im'));
+    return m ? parseFloat(m[1]) : null;
+  }
+
+  /**
+   * The puzzle date: from the URL (/games/bracket-city/?date=2026-12-18) when it has one,
+   * else from the "on this day" line's month and day, in the year nearest today (Eastern).
+   */
+  function bracketCityPuzzleDate(text) {
+    try {
+      const fromUrl = new URL((window.top || window).location.href).searchParams.get('date');
+      if (/^\d{4}-\d{2}-\d{2}$/.test(fromUrl || '')) return fromUrl;
+    } catch (_) {
+      const m = window.location.search.match(/[?&]date=(\d{4}-\d{2}-\d{2})/);
+      if (m) return m[1];
+    }
+    const m = text.match(/^\s*([A-Za-z]+) (\d{1,2}), \d{4}:/m);
+    const month = m ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+    const today = easternDate();
+    if (month < 0) return today;
+    const year = parseInt(today.slice(0, 4), 10);
+    const pad = (n) => String(n).padStart(2, '0');
+    const dayDiff = (d) => Math.abs(new Date(d + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / 86400000;
+    const options = [year - 1, year, year + 1].map((y) => y + '-' + pad(month + 1) + '-' + pad(parseInt(m[2], 10)));
+    return options.sort((a, b) => dayDiff(a) - dayDiff(b))[0];
+  }
+
+  /** { score, date, details } once the results screen is showing, or null. */
+  function readBracketCityResult() {
+    const text = (document.body && document.body.innerText) || '';
+    if (!/^\s*YOUR SCORE\s*$/im.test(text)) return null;
+    const m = text.match(/^\s*Score\s*\n\s*(\d+(?:\.\d+)?)\s*pts\b/im);
+    if (!m) return null;
+    return {
+      score: parseFloat(m[1]),
+      date: bracketCityPuzzleDate(text),
+      details: {
+        wrong_guesses: numberAfterLabel(text, 'Wrong Guesses'),
+        clues_peeked: numberAfterLabel(text, 'Clues Peeked'),
+        answers_revealed: numberAfterLabel(text, 'Answers Revealed'),
+      },
+    };
+  }
+
+  /** Share text in the Atlantic's own format, which the server parses ("Total Score: 98.0"). */
+  function bracketCityShareText(result) {
+    const d = result.details;
+    return 'Bracket City ' + result.date + '\nTotal Score: ' + result.score.toFixed(1) +
+      '\nWrong guesses: ' + d.wrong_guesses + '\nPeeks: ' + d.clues_peeked + '\nAnswers Revealed: ' + d.answers_revealed;
+  }
+
+  // ---- Quintumble ----
+  // At the end of a game Quintumble saves gameState "complete" and its share text in
+  // localStorage ("Quintumble - Dec 18, 2026\n\n🎯 87  🟪 2  ⌛ 3:15 ..."). An unsolved game
+  // has no 🎯 score, so there is nothing to send. The "Your Stats" menu opens the same
+  // game-over panel at any time, hence the gameState check.
+  function tryGetQuintumbleShareText() {
+    try {
+      if (localStorage.getItem('gameState') !== 'complete') return null;
+      const share = localStorage.getItem('shareMessage') || '';
+      return /🎯\s*\d+/.test(share) ? share : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ---- NYT Crosswords (daily, mini, midi) ----
+  // NYT's name for each puzzle, used in its URLs (/crosswords/game/mini) and its API.
+  const CROSSWORD_TYPES = { crossword: 'daily', 'mini-crossword': 'mini', 'midi-crossword': 'midi' };
+  const CROSSWORD_NAMES = { crossword: 'Crossword', 'mini-crossword': 'Mini', 'midi-crossword': 'Midi' };
+
+  // No share text: the score is the solve time in seconds. NYT's crossword stats API
+  // (same origin, so the user's NYT sign-in cookie goes along) says whether today's
+  // puzzle is solved and how long it took. Falls back to the "solved ... in 12:34" text.
+
+  /** Today's date in New York (YYYY-MM-DD): the date the server saves the score under. */
+  function easternDate() {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+  }
+
+  /** Seconds from "M:SS" or "H:MM:SS", or null. */
+  function clockToSeconds(clock) {
+    const parts = String(clock).split(':').map((n) => parseInt(n, 10));
+    if (parts.some(isNaN) || parts.length < 2 || parts.length > 3) return null;
+    return parts.reduce((total, n) => total * 60 + n, 0);
+  }
+
+  function secondsToClock(total) {
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = String(total % 60).padStart(2, '0');
+    return h ? h + ':' + String(m).padStart(2, '0') + ':' + s : m + ':' + s;
+  }
+
+  function addDaysTo(dateStr, days) {
+    const d = new Date(dateStr + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+
+  /** The puzzle date in the URL (/crosswords/game/daily/2026/12/18), or null on the latest-puzzle page. */
+  function crosswordDateFromUrl() {
+    const m = window.location.pathname.match(/\/crosswords\/game\/[a-z]+\/(\d{4})\/(\d{2})\/(\d{2})/);
+    return m ? m[1] + '-' + m[2] + '-' + m[3] : null;
+  }
+
+  let crosswordResult = null; // { date, seconds } once the puzzle on screen is solved
+  let crosswordCheckedAt = 0;
+  let crosswordChecking = false;
+  let crosswordPath = window.location.pathname;
+
+  /** { solved, seconds } for a puzzle type's puzzle of a date, or null if NYT has no such puzzle yet. */
+  async function fetchCrosswordGame(type, date) {
+    const puzzleRes = await fetch('/svc/crosswords/v6/puzzle/' + type + '/' + date + '.json', { credentials: 'include' });
+    if (puzzleRes.status === 403 || puzzleRes.status === 404) {
+      console.log('[Geniusness] ' + type + ' puzzle ' + date + ': HTTP ' + puzzleRes.status);
+      return null; // not released yet
+    }
+    if (!puzzleRes.ok) throw new Error('puzzle ' + date + ': ' + puzzleRes.status);
+    const puzzle = await puzzleRes.json();
+    if (!puzzle.id) throw new Error('puzzle ' + date + ' has no id');
+    const gameRes = await fetch('/svc/crosswords/v6/game/' + puzzle.id + '.json', { credentials: 'include' });
+    if (gameRes.status === 404) return { solved: false, seconds: 0 }; // never opened
+    if (!gameRes.ok) throw new Error('game ' + date + ': ' + gameRes.status);
+    const calcs = (await gameRes.json()).calcs || {};
+    return { solved: !!calcs.solved, seconds: calcs.secondsSpentSolving || 0 };
+  }
+
+  /**
+   * { date, seconds } for the newest solved puzzle among the dates, from the progress NYT keeps in
+   * localStorage ("games-state-crossword_mini/<NYT user id>", or ".../ANON" when signed out):
+   * { states: [{ printDate: "2026-12-18", data: { firstSolve: 27, ... } }] }.
+   * firstSolve is the time of the first solve, so replaying a finished puzzle doesn't change it.
+   */
+  function readCrosswordFromStorage(type, dates) {
+    const prefix = 'games-state-crossword_' + type + '/';
+    let states = [];
+    try {
+      const keys = Object.keys(localStorage).filter((k) => k.startsWith(prefix));
+      keys.sort((a, b) => a.endsWith('/ANON') - b.endsWith('/ANON')); // signed-in progress first
+      for (const key of keys) {
+        const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+        if (parsed && Array.isArray(parsed.states)) states = states.concat(parsed.states);
+      }
+    } catch (_) {}
+    for (const date of dates) {
+      const state = states.find((st) => st && st.printDate === date && st.data && st.data.firstSolve > 0);
+      if (state) return { date, seconds: state.data.firstSolve };
+    }
+    return null;
+  }
+
+  /**
+   * Finds the solved puzzle on screen; at most every 5s, then re-checks the button.
+   * A dated URL names the puzzle. The latest-puzzle page shows tomorrow's puzzle once NYT
+   * has released it (10pm Eastern, 6pm weekends), so try tomorrow first, then today.
+   */
+  async function refreshCrosswordResult(slug) {
+    if (window.location.pathname !== crosswordPath) { // moved to another puzzle in the same tab
+      crosswordPath = window.location.pathname;
+      crosswordResult = null;
+      crosswordCheckedAt = 0;
+    }
+    if (crosswordResult) return;
+    const today = easternDate();
+    const urlDate = crosswordDateFromUrl();
+    const candidates = urlDate ? [urlDate] : [addDaysTo(today, 1), today];
+
+    // The browser's own copy of the progress: instant, so check it every time
+    const stored = readCrosswordFromStorage(CROSSWORD_TYPES[slug], candidates);
+    if (stored) {
+      crosswordResult = stored;
+      console.log('[Geniusness] ' + CROSSWORD_NAMES[slug] + ' ' + stored.date + ' solved in ' + secondsToClock(stored.seconds) + ' (saved progress)');
+      return;
+    }
+
+    // Otherwise ask NYT's stats API
+    if (crosswordChecking || Date.now() - crosswordCheckedAt < 5000) return;
+    crosswordChecking = true;
+    crosswordCheckedAt = Date.now();
+    try {
+      // Use the newest solved one: NYT may serve tomorrow's puzzle before release, so an
+      // unsolved tomorrow doesn't mean today's isn't the one to send
+      for (const date of candidates) {
+        const game = await fetchCrosswordGame(CROSSWORD_TYPES[slug], date);
+        console.log('[Geniusness] ' + CROSSWORD_NAMES[slug] + ' ' + date + ':', game ? (game.solved ? 'solved' : 'not solved') + ', ' + game.seconds + 's' : 'not released');
+        if (game && game.solved && game.seconds > 0) {
+          crosswordResult = { date, seconds: game.seconds };
+          maybeShowButton();
+          break;
+        }
+      }
+    } catch (e) {
+      console.warn('[Geniusness] ' + CROSSWORD_NAMES[slug] + ' stats lookup failed, using page text instead:', e.message);
+    } finally {
+      crosswordChecking = false;
+    }
+  }
+
+  /** Date the score counts for: the puzzle's own date, which the server accepts within a day of today. */
+  function crosswordScoreDate() {
+    return (crosswordResult && crosswordResult.date) || crosswordDateFromUrl() || easternDate();
+  }
+
+  /** Seconds from the completion message ("You solved a Tuesday puzzle in 12:34"), or null. */
+  function tryGetCrosswordTimeFromDOM() {
+    const text = (document.body && document.body.innerText) || '';
+    const m = text.match(/solved[^\n]{0,60}?\bin\s+(\d{1,2}(?::\d{2}){1,2})/i);
+    return m ? clockToSeconds(m[1]) : null;
+  }
+
+  function tryGetCrosswordShareText(slug) {
+    const seconds = crosswordResult ? crosswordResult.seconds : tryGetCrosswordTimeFromDOM();
+    return seconds ? CROSSWORD_NAMES[slug] + ' ' + crosswordScoreDate() + ' solved in ' + secondsToClock(seconds) : null;
+  }
+
   function createButton() {
     const slug = getGameSlug();
     if (!slug) return;
@@ -422,6 +719,13 @@
         shareText = tryGetWordleScoreFromDOM();
       } else if (slug === 'keyword') {
         shareText = tryGetKeywordFromDOM();
+      } else if (slug === 'quintumble') {
+        shareText = tryGetQuintumbleShareText();
+      } else if (slug === 'bracket-city') {
+        const result = readBracketCityResult();
+        shareText = result && bracketCityShareText(result);
+      } else if (CROSSWORD_TYPES[slug]) {
+        shareText = tryGetCrosswordShareText(slug);
       } else {
         shareText = tryGetShareFromDOM();
       }
@@ -429,11 +733,15 @@
         const paste = window.prompt(
           slug === 'keyword'
             ? 'Couldn\'t read time and errors from the page. Paste "Time: X, Errors: Y" (e.g. Time: 11, Errors: 1):'
-            : 'Couldn\'t read the result from the page. Paste your puzzle share text (from the game\'s Share button) if you have it:'
+            : CROSSWORD_TYPES[slug]
+              ? 'Couldn\'t read your solve time. Enter it as M:SS (e.g. 12:34):'
+              : 'Couldn\'t read the result from the page. Paste your puzzle share text (from the game\'s Share button) if you have it:'
         );
         const keywordMatch = slug === 'keyword' && paste && (/Time:\s*\d+.*Errors:\s*\d+/i.test(paste) || /^\d+\s*,\s*\d+$/.test(paste.trim()));
-        const otherMatch = slug !== 'keyword' && paste && looksLikeShareText(paste);
-        if (keywordMatch || otherMatch) shareText = paste;
+        const crosswordMatch = CROSSWORD_TYPES[slug] && paste && /^\d{1,2}(:\d{2}){1,2}$/.test(paste.trim());
+        const otherMatch = slug !== 'keyword' && !CROSSWORD_TYPES[slug] && paste && looksLikeShareText(paste);
+        if (crosswordMatch) shareText = CROSSWORD_NAMES[slug] + ' solved in ' + paste.trim();
+        else if (keywordMatch || otherMatch) shareText = paste;
       }
       if (!shareText) {
         alert(slug === 'keyword'
@@ -441,12 +749,14 @@
           : "Couldn't get your score from the page. Make sure you've finished the game and the results are visible.");
         return;
       }
+      const puzzleDate = puzzleDateFor(slug, shareText);
+      if (puzzleDate) console.log('[Geniusness] Sending ' + slug + ' for puzzle date ' + puzzleDate);
       btn.disabled = true;
       btn.textContent = 'Sending…';
       try {
         const response = await chrome.runtime.sendMessage({
           type: 'GENIUSNESS_SUBMIT_SCORE',
-          payload: { shareText, gameSlug: slug },
+          payload: { shareText, gameSlug: slug, date: puzzleDate },
         });
         if (response && response.ok) {
           btn.textContent = 'Sent ✓';
@@ -498,6 +808,7 @@
   }
 
   function init() {
+    if (getGameSlug()) console.log('[Geniusness] Watching ' + getGameSlug() + ' on ' + window.location.href);
     function scheduleCheck() {
       maybeShowButton();
     }

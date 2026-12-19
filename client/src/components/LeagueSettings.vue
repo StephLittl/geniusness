@@ -99,6 +99,80 @@
               <p v-if="gameChangeNote" class="hint">{{ gameChangeNote }}</p>
             </section>
 
+            <section class="group">
+              <h3 class="group-title">Handicaps</h3>
+              <p class="hint">
+                A player's score is multiplied on the days you fill in. Below 1 helps on timed games
+                (0.5 halves a time); above 1 helps on points games. Blank days count as 1.
+              </p>
+              <ul class="handicap-list">
+                <template v-for="(h, i) in orderedHandicaps" :key="h.key">
+                <li v-if="h.past && (i === 0 || !orderedHandicaps[i - 1].past)" class="past-label">Past</li>
+                <li v-if="h.past && !h.expanded" class="handicap-item past-summary">
+                  <span class="past-text">
+                    <strong>{{ playerLabel(h.userId) }}</strong> · {{ gameLabel(h.gameId) }}
+                    <span class="past-dates">{{ formatShortDate(h.startDate) }} – {{ formatShortDate(h.endDate) }}</span>
+                  </span>
+                  <button type="button" class="icon-btn small" :aria-label="`Edit past handicap for ${playerLabel(h.userId)}`" @click="h.expanded = true">Edit</button>
+                </li>
+                <li v-else class="handicap-item" :class="{ 'is-past': h.past }">
+                  <div class="row tight">
+                    <div class="field">
+                      <label class="label" :for="`hc-user-${h.key}`">Player</label>
+                      <select :id="`hc-user-${h.key}`" v-model="h.userId" class="input" required>
+                        <option value="" disabled>Choose…</option>
+                        <option v-for="p in handicapPlayers(h)" :key="p.user_id" :value="p.user_id">{{ p.label }}</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label class="label" :for="`hc-game-${h.key}`">Game</label>
+                      <select :id="`hc-game-${h.key}`" v-model="h.gameId" class="input" required>
+                        <option value="" disabled>Choose…</option>
+                        <option v-for="g in handicapGames(h)" :key="g.gameid" :value="g.gameid">{{ g.name }}</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      class="icon-btn small danger remove-handicap"
+                      aria-label="Remove handicap"
+                      @click="removeHandicap(h)"
+                    >✕</button>
+                  </div>
+                  <fieldset class="days">
+                    <legend class="label">Multiplier by day</legend>
+                    <div class="day-grid">
+                      <label v-for="(d, di) in dayLabels" :key="di" class="day">
+                        <span>{{ d }}</span>
+                        <input
+                          v-model="h.days[di]"
+                          type="number"
+                          step="0.05"
+                          min="0.05"
+                          class="input day-input"
+                          placeholder="1"
+                          :aria-label="`${d} multiplier`"
+                        />
+                      </label>
+                    </div>
+                  </fieldset>
+                  <div class="row tight">
+                    <div class="field">
+                      <label class="label" :for="`hc-start-${h.key}`">From</label>
+                      <input :id="`hc-start-${h.key}`" v-model="h.startDate" type="date" class="input" required />
+                    </div>
+                    <div class="field">
+                      <label class="label" :for="`hc-end-${h.key}`">Until <span class="optional">(optional)</span></label>
+                      <input :id="`hc-end-${h.key}`" v-model="h.endDate" type="date" class="input" :min="h.startDate" />
+                    </div>
+                  </div>
+                  <button v-if="h.past" type="button" class="btn-link" @click="h.expanded = false">Collapse</button>
+                </li>
+                </template>
+              </ul>
+              <p v-if="!form.handicaps.length" class="hint">No handicaps.</p>
+              <button type="button" class="btn add-handicap" @click="addHandicap">+ Add handicap</button>
+            </section>
+
             <p v-if="saveError" class="error">{{ saveError }}</p>
 
             <footer class="drawer-footer">
@@ -123,6 +197,33 @@ const TYPE_HINTS = {
   dated: 'A one-time competition between two dates.'
 }
 
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+function todayLocal() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// A handicap as the form edits it: days[i] is the multiplier text for weekday i ('' = none)
+function handicapToForm(h, key) {
+  const mults = h.day_multipliers || {}
+  return {
+    key,
+    id: h.id,
+    userId: h.user_id,
+    gameId: h.game_id,
+    startDate: (h.start_date || '').slice(0, 10),
+    endDate: (h.end_date || '').slice(0, 10),
+    days: DAY_LABELS.map((_, i) => (mults[i] != null ? String(mults[i]) : ''))
+  }
+}
+
+// Comparable form of a handicap, for telling whether the list changed
+function handicapSignature(h) {
+  const days = h.days.map((v) => (v === '' || v == null ? '' : String(Number(v))))
+  return [h.id || '', h.userId, h.gameId, h.startDate, h.endDate || '', ...days].join('|')
+}
+
 // Slide-in panel for one league's settings: name, competition length, and which
 // games it has, in board order. Emits 'close', and 'saved' after changes are stored.
 export default {
@@ -143,6 +244,9 @@ export default {
       form: null,
       gameToAdd: '',
       dragIndex: null,
+      players: [],
+      dayLabels: DAY_LABELS,
+      nextHandicapKey: 0,
       typeOptions: [
         { value: 'tracking', label: 'Ongoing' },
         { value: 'periodic', label: 'Repeating' },
@@ -168,8 +272,18 @@ export default {
       if (!this.form || !this.original) return false
       return this.form.games.map((g) => g.gameid).join() !== this.original.games.map((g) => g.gameid).join()
     },
+    // Current handicaps first, then past ones (shown collapsed)
+    orderedHandicaps() {
+      if (!this.form) return []
+      const list = this.form.handicaps
+      return [...list.filter((h) => !h.past), ...list.filter((h) => h.past)]
+    },
+    handicapsDirty() {
+      if (!this.form || !this.original) return false
+      return this.form.handicaps.map(handicapSignature).join() !== this.original.handicaps.map(handicapSignature).join()
+    },
     dirty() {
-      return this.settingsDirty || this.gamesDirty
+      return this.settingsDirty || this.gamesDirty || this.handicapsDirty
     },
     gameChangeNote() {
       if (!this.original || !this.form) return ''
@@ -196,12 +310,20 @@ export default {
       this.saveError = ''
       this.gameToAdd = ''
       try {
-        const [leagueRes, gamesRes] = await Promise.all([
+        const [leagueRes, gamesRes, handicapsRes] = await Promise.all([
           axios.get(`/api/league/${this.leagueId}`),
-          axios.get('/api/league/games')
+          axios.get('/api/league/games'),
+          axios.get(`/api/league/${this.leagueId}/handicaps`)
         ])
         const l = leagueRes.data
         this.allGames = gamesRes.data.games || []
+        this.players = l.players || []
+        // past: ended before today, decided once at load so editing dates doesn't move a row
+        const today = todayLocal()
+        const handicaps = (handicapsRes.data.handicaps || []).map((h) => {
+          const f = handicapToForm(h, this.nextHandicapKey++)
+          return { ...f, past: !!f.endDate && f.endDate < today, expanded: false }
+        })
         const form = {
           name: l.name || '',
           leagueType: l.league_type || 'tracking',
@@ -211,8 +333,9 @@ export default {
           endDate: (l.end_date || '').slice(0, 10),
           games: l.currentGames || l.games || []
         }
-        this.original = { ...form, games: [...form.games] }
-        this.form = { ...form, games: [...form.games] }
+        const copyHandicaps = () => handicaps.map((h) => ({ ...h, days: [...h.days] }))
+        this.original = { ...form, games: [...form.games], handicaps: copyHandicaps() }
+        this.form = { ...form, games: [...form.games], handicaps: copyHandicaps() }
       } catch (err) {
         this.loadError = err.response?.data?.error || 'Could not load this league.'
       } finally {
@@ -240,6 +363,50 @@ export default {
       const game = this.allGames.find((g) => g.gameid === this.gameToAdd)
       if (game) this.form.games.push(game)
       this.gameToAdd = ''
+    },
+    removeHandicap(h) {
+      const i = this.form.handicaps.indexOf(h)
+      if (i !== -1) this.form.handicaps.splice(i, 1)
+    },
+    playerLabel(userId) {
+      const p = this.players.find((x) => x.user_id === userId)
+      return p ? p.username || p.email || 'Player' : 'Former member'
+    },
+    gameLabel(gameId) {
+      return this.allGames.find((g) => g.gameid === gameId)?.name || 'Removed game'
+    },
+    formatShortDate(d) {
+      if (!d) return ''
+      const [y, m, day] = d.split('-').map(Number)
+      return new Date(y, m - 1, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    },
+    // League members, plus the handicap's own player if they have since left
+    handicapPlayers(h) {
+      const list = this.players.map((p) => ({ user_id: p.user_id, label: p.username || p.email || 'Player' }))
+      if (h.userId && !list.some((p) => p.user_id === h.userId)) {
+        list.push({ user_id: h.userId, label: 'Former member' })
+      }
+      return list
+    },
+    // The league's games, plus the handicap's own game if it has been removed
+    handicapGames(h) {
+      const list = [...this.form.games]
+      if (h.gameId && !list.some((g) => g.gameid === h.gameId)) {
+        const g = this.allGames.find((x) => x.gameid === h.gameId)
+        list.push(g || { gameid: h.gameId, name: 'Removed game' })
+      }
+      return list
+    },
+    addHandicap() {
+      this.form.handicaps.push({
+        key: this.nextHandicapKey++,
+        id: null,
+        userId: '',
+        gameId: this.form.games.length === 1 ? this.form.games[0].gameid : '',
+        startDate: todayLocal(),
+        endDate: '',
+        days: DAY_LABELS.map(() => '')
+      })
     },
     onDragStart(i, event) {
       this.dragIndex = i
@@ -271,6 +438,20 @@ export default {
         if (this.gamesDirty) {
           await axios.put(`/api/league/${this.leagueId}/games`, {
             gameIds: this.form.games.map((g) => g.gameid)
+          })
+        }
+        if (this.handicapsDirty) {
+          await axios.put(`/api/league/${this.leagueId}/handicaps`, {
+            handicaps: this.form.handicaps.map((h) => ({
+              id: h.id || undefined,
+              userId: h.userId,
+              gameId: h.gameId,
+              startDate: h.startDate,
+              endDate: h.endDate || null,
+              dayMultipliers: Object.fromEntries(
+                h.days.map((v, i) => [i, v === '' || v == null ? null : Number(v)]).filter(([, v]) => v != null)
+              )
+            }))
           })
         }
         this.saving = false
@@ -470,6 +651,105 @@ export default {
 .add-row {
   display: flex;
   gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+.handicap-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.handicap-item {
+  border: 1px solid #dfe8e1;
+  border-radius: 6px;
+  background: #fafcfb;
+  padding: 0.25rem 0.6rem 0.6rem;
+}
+.row.tight {
+  margin-top: 0.5rem;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+.remove-handicap {
+  align-self: flex-start;
+  margin-top: 1.2rem;
+}
+.days {
+  border: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+}
+.day-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.25rem;
+}
+.day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 0.7rem;
+  color: #666;
+  gap: 0.15rem;
+}
+.day-input {
+  padding: 0.3rem 0.15rem;
+  text-align: center;
+  font-size: 0.8rem;
+  -moz-appearance: textfield;
+}
+.day-input::-webkit-outer-spin-button,
+.day-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.optional {
+  font-weight: normal;
+  color: #888;
+}
+.past-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #888;
+  margin-top: 0.4rem;
+}
+.past-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  background: #f4f6f5;
+  color: #666;
+  font-size: 0.85rem;
+}
+.past-summary strong {
+  color: #444;
+  font-weight: 500;
+}
+.past-dates {
+  display: block;
+  font-size: 0.75rem;
+  color: #888;
+}
+.handicap-item.is-past {
+  background: #f4f6f5;
+}
+.btn-link {
+  margin-top: 0.5rem;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 0.8rem;
+  color: #4a7c59;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.add-handicap {
   margin-top: 0.6rem;
 }
 .icon-btn {

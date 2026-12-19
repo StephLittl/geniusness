@@ -5,9 +5,6 @@
         {{ league.name }}
       </router-link>
       <span class="league-meta">
-        {{ games.length || league.games?.length || 0 }} games
-        <template v-if="periodLabel"> · period {{ periodLabel }}</template>
-        · today, {{ todayLabel }}
         <button
           v-if="showSettings"
           type="button"
@@ -38,7 +35,6 @@
               {{ game.name }}
             </th>
             <th class="col-played" title="Games played today">Played</th>
-            <th class="col-total" title="Points this period. Lowest leads.">Total</th>
           </tr>
         </thead>
         <tbody>
@@ -56,22 +52,73 @@
               class="col-game score-cell"
               :style="cellStyle(game, row.userId)"
               :title="cellTitle(game, row)"
+              :class="{ 'is-selected': isSelected(game, row), 'has-comments': commentCount(game, row) > 0 }"
+              tabindex="0"
+              role="button"
+              :aria-label="`${game.name}, ${row.username}: ${cellLabel(game, row.userId)}. ${commentCountLabel(game, row)}`"
+              :aria-expanded="isSelected(game, row)"
+              @click="toggleCell(game, row)"
+              @keydown.enter.prevent="toggleCell(game, row)"
+              @keydown.space.prevent="toggleCell(game, row)"
             >
-              {{ cellLabel(game, row.userId) }}
+              <span :class="{ 'has-hover': hasHover(game, row.userId) }">{{ cellLabel(game, row.userId) }}</span>
             </td>
             <td class="col-played" :class="{ done: row.gameCount && row.played >= row.gameCount }">
               {{ row.played }}/{{ row.gameCount }}
             </td>
-            <td class="col-total">{{ row.totalPoints ?? '–' }}</td>
           </tr>
         </tbody>
       </table>
     </div>
+
+    <!-- Comments on the selected cell -->
+    <section v-if="selected" class="comments" :aria-label="`Comments on ${selected.username}'s ${selected.gameName}`">
+      <div class="comments-header">
+        <h3 class="comments-title">
+          {{ selected.username }} · {{ selected.gameName }}
+          <span class="comments-score">{{ selectedLabel }}</span>
+        </h3>
+        <button type="button" class="comments-close" aria-label="Close comments" @click="selected = null">✕</button>
+      </div>
+
+      <ul v-if="selectedComments.length" class="comment-list">
+        <li v-for="c in selectedComments" :key="c.id" class="comment">
+          <div class="comment-meta">
+            <span class="comment-author">{{ c.authorName }}</span>
+            <time class="comment-time" :datetime="c.createdAt">{{ formatTime(c.createdAt) }}</time>
+            <button
+              v-if="c.authorId === currentUserId"
+              type="button"
+              class="comment-delete"
+              :disabled="deletingId === c.id"
+              @click="deleteComment(c)"
+            >Delete</button>
+          </div>
+          <p class="comment-body">{{ c.body }}</p>
+        </li>
+      </ul>
+
+      <form class="comment-form" @submit.prevent="postComment">
+        <input
+          ref="commentInput"
+          v-model="draft"
+          type="text"
+          class="comment-input"
+          maxlength="500"
+          placeholder="Add a comment…"
+          aria-label="Add a comment"
+          :disabled="posting"
+        />
+        <button type="submit" class="comment-post" :disabled="posting || !draft.trim()">Post</button>
+      </form>
+      <p v-if="commentError" class="comment-error" role="alert">{{ commentError }}</p>
+    </section>
   </div>
 </template>
 
 <script>
-import { scoreLabel } from '../lib/statsUtils'
+import axios from 'axios'
+import { scoreLabel, scoreHoverLines } from '../lib/statsUtils'
 
 // One league's scoreboard for today, built from an entry of GET /api/standings/my
 export default {
@@ -85,26 +132,55 @@ export default {
     showSettings: { type: Boolean, default: false }
   },
   emits: ['settings'],
+  data() {
+    return {
+      // Today's comments, kept here so posts and deletes show without reloading standings
+      comments: [],
+      // The open cell: { gameId, userId, gameName, username }
+      selected: null,
+      draft: '',
+      posting: false,
+      deletingId: null,
+      commentError: ''
+    }
+  },
+  watch: {
+    'standings.todayComments': {
+      immediate: true,
+      handler(list) {
+        this.comments = [...(list || [])]
+      }
+    }
+  },
   computed: {
+    // { 'gameId:userId': number of comments }
+    commentCounts() {
+      const counts = {}
+      for (const c of this.comments) {
+        const key = `${c.gameId}:${c.userId}`
+        counts[key] = (counts[key] || 0) + 1
+      }
+      return counts
+    },
+    selectedComments() {
+      const sel = this.selected
+      if (!sel) return []
+      return this.comments.filter((c) => c.gameId === sel.gameId && c.userId === sel.userId)
+    },
+    selectedLabel() {
+      const sel = this.selected
+      if (!sel) return ''
+      const game = this.games.find((g) => g.gameid === sel.gameId)
+      return game ? this.cellLabel(game, sel.userId) : ''
+    },
     games() {
       return this.standings?.games || []
     },
-    todayLabel() {
-      return new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' })
-    },
-    periodLabel() {
-      const { from, to } = this.standings || {}
-      if (!from || !to || from === to) return ''
-      const fmt = (d) => {
-        const [y, m, day] = d.split('-').map(Number)
-        return new Date(y, m - 1, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-      }
-      return `${fmt(from)} – ${fmt(to)}`
-    },
-    // { gameId: { userId: score } } for today's scores
+    // { gameId: { userId: { score, adjusted, details } } } for today's scores;
+    // adjusted is after the league's handicaps
     todayIndex() {
       const byGame = {}
-      for (const sc of this.standings?.todayScores || []) (byGame[sc.gameId] ||= {})[sc.userId] = sc.score
+      for (const sc of this.standings?.todayScores || []) (byGame[sc.gameId] ||= {})[sc.userId] = sc
       return byGame
     },
     // One row per player, ordered by today's result. dayPoints is the sum of the
@@ -116,7 +192,6 @@ export default {
       if (!s) return []
       const gamePoints = s.todayGamePoints || {}
       const anyoneScored = (s.todayScores || []).length > 0
-      const totals = Object.fromEntries((s.overallStandings || []).map((p) => [p.userId, p.totalPoints]))
       const rows = (s.players || []).map((p) => {
         const played = s.playedToday?.[p.userId] || 0
         let dayPoints = null
@@ -129,7 +204,6 @@ export default {
           played,
           gameCount: s.gameCount || 0,
           dayPoints,
-          totalPoints: totals[p.userId] ?? null,
           rank: anyoneScored ? s.todayPoints?.[p.userId] ?? null : null
         }
       })
@@ -139,20 +213,83 @@ export default {
     }
   },
   methods: {
+    isSelected(game, row) {
+      return this.selected?.gameId === game.gameid && this.selected?.userId === row.userId
+    },
+    commentCount(game, row) {
+      return this.commentCounts[`${game.gameid}:${row.userId}`] || 0
+    },
+    commentCountLabel(game, row) {
+      const n = this.commentCount(game, row)
+      return n === 1 ? '1 comment' : `${n} comments`
+    },
+    // Clicking the open cell again closes it
+    toggleCell(game, row) {
+      if (this.isSelected(game, row)) {
+        this.selected = null
+        return
+      }
+      this.selected = { gameId: game.gameid, userId: row.userId, gameName: game.name, username: row.username }
+      this.draft = ''
+      this.commentError = ''
+      this.$nextTick(() => this.$refs.commentInput?.focus({ preventScroll: true }))
+    },
+    async postComment() {
+      const sel = this.selected
+      const body = this.draft.trim()
+      if (!sel || !body || this.posting) return
+      this.posting = true
+      this.commentError = ''
+      try {
+        const res = await axios.post(`/api/league/${this.league.leagueid}/comments`, {
+          gameId: sel.gameId,
+          userId: sel.userId,
+          body
+        })
+        this.comments.push(res.data.comment)
+        this.draft = ''
+      } catch (err) {
+        this.commentError = err.response?.data?.error || 'Could not post the comment'
+      } finally {
+        this.posting = false
+        this.$nextTick(() => this.$refs.commentInput?.focus())
+      }
+    },
+    async deleteComment(c) {
+      this.deletingId = c.id
+      this.commentError = ''
+      try {
+        await axios.delete(`/api/league/${this.league.leagueid}/comments/${c.id}`)
+        this.comments = this.comments.filter((x) => x.id !== c.id)
+      } catch (err) {
+        this.commentError = err.response?.data?.error || 'Could not delete the comment'
+      } finally {
+        this.deletingId = null
+      }
+    },
+    formatTime(iso) {
+      return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    },
     todayScore(gameId, userId) {
       return this.todayIndex[gameId]?.[userId]
     },
-    cellLabel(game, userId) {
-      const score = this.todayScore(game.gameid, userId)
-      return score === undefined ? '–' : scoreLabel(score, game)
+    shownScore(s) {
+      return s.adjusted == null ? s.score : s.adjusted
     },
+    cellLabel(game, userId) {
+      const s = this.todayScore(game.gameid, userId)
+      return s === undefined ? '–' : scoreLabel(this.shownScore(s), game)
+    },
+    // Extra lines on hover: raw score before a handicap, Keyword mistakes, Quintumble hints
+    hasHover(game, userId) {
+      const s = this.todayScore(game.gameid, userId)
+      return !!s && scoreHoverLines(s, game).length > 0
+    },
+    // Only cells with something extra get a tooltip
     cellTitle(game, row) {
-      const score = this.todayScore(game.gameid, row.userId)
-      const pts = this.standings?.todayGamePoints?.[game.gameid]?.[row.userId]
-      if (score === undefined) {
-        return `${row.username} hasn't played ${game.name} yet${pts ? ` (counts as ${pts} pts)` : ''}`
-      }
-      return `${row.username} · ${game.name}: ${scoreLabel(score, game)}${pts ? ` (rank ${pts})` : ''}`
+      const s = this.todayScore(game.gameid, row.userId)
+      const lines = s ? scoreHoverLines(s, game) : []
+      return lines.length ? lines.join('\n') : null
     },
     cellStyle(game, userId) {
       // A game not played yet is shaded as the last-place rank it counts as
@@ -177,6 +314,12 @@ export default {
 </script>
 
 <style scoped>
+/* A cell with more to see on hover */
+.has-hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
 .league-card {
   padding: 1.25rem 1.5rem;
   background: white;
@@ -286,11 +429,6 @@ export default {
   color: #2d5a3d;
   border-right: 1px solid #dfe8e1;
 }
-.col-total {
-  color: #555;
-  font-variant-numeric: tabular-nums;
-  border-left: 1px solid #dfe8e1;
-}
 /* Every game column gets the same fixed width; the Player column takes any spare room */
 .col-game {
   width: 5.5rem;
@@ -309,6 +447,145 @@ export default {
   font-variant-numeric: tabular-nums;
   border-left: 2px solid white;
   border-radius: 3px;
+  cursor: pointer;
+}
+/* A small corner triangle on cells that have comments, in the cell's text colour */
+.score-cell.has-comments {
+  position: relative;
+}
+.score-cell.has-comments::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 6px 6px 0;
+  border-color: transparent currentColor transparent transparent;
+  opacity: 0.7;
+  border-top-right-radius: 3px;
+  pointer-events: none;
+}
+/* Only while a cell's comments are open, or when it has keyboard focus */
+.score-cell.is-selected,
+.score-cell:focus-visible {
+  outline: 2px solid #2d5a3d;
+  outline-offset: -2px;
+}
+.score-cell:focus:not(:focus-visible) {
+  outline: none;
+}
+.comments {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #dfe8e1;
+  font-size: 0.85rem;
+}
+.comments-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.comments-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #2d5a3d;
+}
+.comments-score {
+  margin-left: 0.35rem;
+  font-weight: 400;
+  color: #666;
+  font-variant-numeric: tabular-nums;
+}
+.comments-close {
+  border: none;
+  background: none;
+  color: #666;
+  font-size: 0.9rem;
+  cursor: pointer;
+  padding: 0.15rem 0.35rem;
+  border-radius: 4px;
+}
+.comments-close:hover {
+  background: #f0f8f0;
+}
+.comment-list {
+  list-style: none;
+  margin: 0 0 0.6rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.comment-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.comment-author {
+  font-weight: 600;
+  color: #333;
+}
+.comment-time {
+  font-size: 0.75rem;
+  color: #888;
+}
+.comment-delete {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: #a33;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 0;
+}
+.comment-delete:hover {
+  text-decoration: underline;
+}
+.comment-body {
+  margin: 0.1rem 0 0;
+  color: #333;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comment-form {
+  display: flex;
+  gap: 0.4rem;
+}
+.comment-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #c8d6cc;
+  border-radius: 6px;
+  font: inherit;
+}
+.comment-input:focus {
+  outline: 2px solid #4a7c59;
+  outline-offset: -1px;
+}
+.comment-post {
+  padding: 0.35rem 0.8rem;
+  border: 1px solid #4a7c59;
+  border-radius: 6px;
+  background: #4a7c59;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+.comment-post:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.comment-error {
+  margin: 0.4rem 0 0;
+  color: #a33;
+  font-size: 0.8rem;
 }
 .col-played {
   border-left: 1px solid #dfe8e1;
@@ -325,7 +602,6 @@ export default {
 .board tr.is-you td.col-rank,
 .board tr.is-you td.col-player,
 .board tr.is-you td.col-pts,
-.board tr.is-you td.col-total,
 .board tr.is-you td.col-played {
   background: #e8f5e9;
 }

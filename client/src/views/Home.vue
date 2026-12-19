@@ -30,7 +30,7 @@
           <template v-else>
           <!-- Games already scored today shrink to a chip; Re-enter turns one back into a full card -->
           <div v-if="doneGames.length" class="done-games">
-            <span class="done-label">{{ pendingGames.length ? 'Done today' : 'All done for today 🎉' }}</span>
+            <span v-if="pendingGames.length" class="done-label">Done today</span>
             <div
               v-for="game in doneGames"
               :key="game.gameid"
@@ -68,6 +68,21 @@
                   >
                     ×
                   </button>
+                  <a
+                    v-if="gameUrl(game.slug)"
+                    :href="gameUrl(game.slug)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="game-link"
+                    :title="`Open ${game.name}`"
+                    :aria-label="`Open ${game.name} in a new tab`"
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M14 4h6v6" />
+                      <path d="M20 4l-9 9" />
+                      <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+                    </svg>
+                  </a>
                 </div>
                 <!-- Show input fields if no score exists OR if re-entering -->
                 <template v-if="!todayScoresByGame || !todayScoresByGame[String(game.gameid)] || reenteringGame === game.gameid">
@@ -357,7 +372,6 @@
       <section class="home-leagues">
         <div class="home-leagues-header">
           <h2>My Leagues</h2>
-          <router-link to="/leagues" class="btn-link">Manage leagues</router-link>
         </div>
         <div v-if="loading" class="home-leagues-list" aria-busy="true">
           <div v-for="n in 2" :key="n" class="skeleton-league">
@@ -390,6 +404,23 @@ import { useUserStore } from '../store/userStore'
 import { storeToRefs } from 'pinia'
 import axios from 'axios'
 import LeagueBoard from '../components/LeagueBoard.vue'
+
+// Where each game is played, keyed by slug
+const GAME_URLS = {
+  'bracket-city': 'https://www.theatlantic.com/games/bracket-city/',
+  connections: 'https://www.nytimes.com/games/connections',
+  crossword: 'https://www.nytimes.com/crosswords/game/daily',
+  flashback: 'https://www.theatlantic.com/games/flashback/',
+  keyword: 'https://www.washingtonpost.com/games/keyword/',
+  'mini-crossword': 'https://www.nytimes.com/crosswords/game/mini',
+  'midi-crossword': 'https://www.nytimes.com/crosswords/game/midi',
+  'pyramid-scheme': 'https://www.buzzfeed.com/pyramid-scheme',
+  quintumble: 'https://quintumble.com/',
+  'spelling-bee': 'https://www.nytimes.com/puzzles/spelling-bee',
+  strands: 'https://www.nytimes.com/games/strands',
+  waffle: 'https://wafflegame.net/daily',
+  wordle: 'https://www.nytimes.com/games/wordle'
+}
 
 export default {
   components: { LeagueBoard },
@@ -468,7 +499,23 @@ export default {
     if (!this.store.user?.id) return
     await this.loadData()
   },
+  mounted() {
+    // Scores sent from the extension land while this tab is in the background:
+    // refresh when the user comes back to it
+    this._onVisible = () => {
+      if (document.visibilityState === 'visible' && this.store.user?.id && !this.loading) {
+        this.loadData({ silent: true })
+      }
+    }
+    document.addEventListener('visibilitychange', this._onVisible)
+  },
+  beforeUnmount() {
+    document.removeEventListener('visibilitychange', this._onVisible)
+  },
   methods: {
+    gameUrl(slug) {
+      return GAME_URLS[slug] || null
+    },
     // silent: refresh in place (after saving a score) without swapping the page for placeholders
     async loadData({ silent = false } = {}) {
       if (!silent) this.loading = true
@@ -499,9 +546,14 @@ export default {
       // Standings are slow, so don't hold the score cards for them; the boards show placeholders
       this.loadStandings()
     },
+    // Keeps forms that already exist, so a refresh doesn't wipe a half-entered score
     initScoreForms() {
       const forms = {}
       for (const game of this.userGames) {
+        if (this.scoreForms?.[game.gameid]) {
+          forms[game.gameid] = this.scoreForms[game.gameid]
+          continue
+        }
         // Load saved entry mode preference from localStorage
         const savedMode = localStorage.getItem(`entryMode_${game.gameid}`) || 'manual'
         const inputType = this.getInputType(game.slug)
@@ -531,7 +583,7 @@ export default {
       localStorage.setItem(`entryMode_${gameId}`, mode)
     },
     getInputType(slug) {
-      if (['crossword', 'mini-crossword', 'pyramid-scheme'].includes(slug)) return 'time'
+      if (['crossword', 'mini-crossword', 'midi-crossword', 'pyramid-scheme'].includes(slug)) return 'time'
       if (slug === 'keyword') return 'keyword'
       if (slug === 'spelling-bee') return 'spelling_bee'
       if (slug === 'connections') return 'connections'
@@ -561,6 +613,7 @@ export default {
       const form = this.scoreForms[gameId]
       const inputType = this.getInputType(game.slug)
       let scoreNum = null
+      let details = null
       
       if (inputType === 'time') {
         const minutes = Number(form.minutes) || 0
@@ -578,6 +631,7 @@ export default {
           return
         }
         scoreNum = time + (errors * 10)
+        details = { time, errors }
       } else if (inputType === 'spelling_bee') {
         if (form.rank === '') {
           alert('Please select a rank')
@@ -614,7 +668,8 @@ export default {
           user_id: this.store.user.id,
           game_id: gameId,
           date: today,
-          score: scoreNum
+          score: scoreNum,
+          details
         })
         // Reset form based on input type
         const savedMode = localStorage.getItem(`entryMode_${gameId}`) || 'manual'
@@ -658,7 +713,8 @@ export default {
           user_id: this.store.user.id,
           game_id: gameId,
           date: today,
-          score: score
+          score: score,
+          details: res.data.details || null
         })
         const savedMode = localStorage.getItem(`entryMode_${gameId}`) || 'manual'
         this.scoreForms[gameId] = { score: '', entryMode: savedMode, shareText: '' }
@@ -717,6 +773,7 @@ export default {
       
       const inputType = this.getInputType(game.slug)
       let scoreNum = null
+      let details = null
       
       if (this.reenterForm.entryMode === 'paste') {
         if (!this.reenterForm.shareText) {
@@ -729,6 +786,7 @@ export default {
             shareText: this.reenterForm.shareText
           })
           scoreNum = res.data.score
+          details = res.data.details || null
           if (scoreNum == null || isNaN(scoreNum)) {
             alert('Could not extract score from share text')
             return
@@ -754,6 +812,7 @@ export default {
             return
           }
           scoreNum = time + (errors * 10)
+          details = { time, errors }
         } else if (inputType === 'spelling_bee') {
           if (this.reenterForm.rank === '') {
             alert('Please select a rank')
@@ -790,7 +849,8 @@ export default {
           user_id: this.store.user.id,
           game_id: gameId,
           date: today,
-          score: scoreNum
+          score: scoreNum,
+          details
         })
         this.cancelReenter()
         await this.loadData({ silent: true })
@@ -1382,13 +1442,10 @@ export default {
   background: #e0f0e0;
 }
 .cancel-btn-top {
-  position: absolute;
-  top: 0;
-  right: 0;
   width: 20px;
   height: 20px;
   padding: 0;
-  margin: 0;
+  margin: 0 0 0 auto;
   border: none;
   background: transparent;
   color: #666;
@@ -1405,6 +1462,26 @@ export default {
 .cancel-btn-top:hover {
   background: #f0f0f0;
   color: #333;
+}
+.game-link {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #888;
+  border-radius: 3px;
+  text-decoration: none;
+}
+.cancel-btn-top + .game-link {
+  margin-left: 0;
+}
+.game-link:hover,
+.game-link:focus-visible {
+  background: #f0f0f0;
+  color: #2d5a3d;
 }
 /* Games already scored today */
 .done-games {

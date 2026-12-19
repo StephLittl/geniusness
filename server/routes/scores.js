@@ -1,28 +1,26 @@
 const express = require('express');
 const { requireLeagueMember, requireSelf } = require('../lib/access');
-const { loadScores } = require('../lib/standings');
+const { loadScores, loadHandicaps, handicapMultiplier } = require('../lib/standings');
 
-// Helper function to get today's date in Eastern time zone
-function getEasternDate() {
-  const now = new Date();
-  // Convert to Eastern time using Intl.DateTimeFormat
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/New_York',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  });
-  
-  // 'en-CA' format gives us YYYY-MM-DD directly
-  return formatter.format(now);
+// Extra facts about a score shown to other players (e.g. { errors: 2 } for Keyword,
+// { hints: 1 } for Quintumble): a flat object of numbers, or null.
+function cleanDetails(details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(details)) {
+    const n = Number(v);
+    if (/^[a-z_]{1,20}$/i.test(k) && v !== null && v !== '' && Number.isFinite(n)) out[k] = n;
+  }
+  return Object.keys(out).length ? out : null;
 }
+const { getEasternDate, addDays } = require('../lib/dateUtils');
 
 module.exports = function (supabase) {
   const router = express.Router();
 
   router.post('/daily', async (req, res) => {
     const user_id = req.userId;
-    const { game_id, score } = req.body;
+    const { game_id, score, date, details } = req.body;
 
     if (!game_id || score == null) {
       return res.status(400).json({ error: 'Missing game_id or score' });
@@ -34,8 +32,17 @@ module.exports = function (supabase) {
       return res.status(400).json({ error: 'Score must be a valid number' });
     }
 
-    // Use Eastern date for consistency (client date ignored; extension may omit date)
-    const easternDate = getEasternDate();
+    // Today (Eastern) unless a puzzle date is given: the extension sends one for games whose
+    // puzzle can belong to another day (the NYT crossword comes out the evening before).
+    // Only yesterday, today or tomorrow are accepted, so old puzzles can't be backfilled.
+    const today = getEasternDate();
+    let easternDate = today;
+    if (date != null) {
+      if (![addDays(today, -1), today, addDays(today, 1)].includes(date)) {
+        return res.status(400).json({ error: 'Scores can only be saved for yesterday, today or tomorrow' });
+      }
+      easternDate = date;
+    }
 
     // Save score (one per user/game/date, league-agnostic)
     const { data, error } = await supabase
@@ -44,7 +51,8 @@ module.exports = function (supabase) {
         user_id,
         game_id,
         date: easternDate,
-        score: scoreNum
+        score: scoreNum,
+        details: cleanDetails(details)
       }], {
         onConflict: ['user_id', 'game_id', 'date'],
       })
@@ -61,7 +69,7 @@ module.exports = function (supabase) {
 
   router.post('/', async (req, res) => {
     const user_id = req.userId;
-    const { game_id, date, score } = req.body;
+    const { game_id, date, score, details } = req.body;
 
     if (!game_id || !date || score == null) {
       return res.status(400).json({ error: 'Missing game_id, date, or score' });
@@ -76,7 +84,7 @@ module.exports = function (supabase) {
     // Save score (league-agnostic)
     const { data, error } = await supabase
       .from('scores')
-      .upsert([{ user_id, game_id, date, score: scoreNum }], {
+      .upsert([{ user_id, game_id, date, score: scoreNum, details: cleanDetails(details) }], {
         onConflict: ['user_id', 'game_id', 'date'],
       })
       .select()
@@ -171,8 +179,16 @@ module.exports = function (supabase) {
 
     try {
       // Only this league's games, and every page of them (one request caps at 1000 rows)
-      const scores = await loadScores(supabase, userIds, gameIds, from, to);
-      res.json({ scores });
+      // adjusted: the score after this league's handicaps (equal to score when none apply)
+      const [scores, handicaps] = await Promise.all([
+        loadScores(supabase, userIds, gameIds, from, to),
+        loadHandicaps(supabase, league_id, from, to),
+      ]);
+      const withAdjusted = scores.map((s) => ({
+        ...s,
+        adjusted: Number(s.score) * handicapMultiplier(handicaps, s.user_id, s.game_id, s.date),
+      }));
+      res.json({ scores: withAdjusted });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
