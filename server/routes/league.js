@@ -4,6 +4,58 @@ const wordleWords = require('../lib/wordleWords');
 const { getEasternDate } = require('../lib/dateUtils');
 const { requireLeagueMember } = require('../lib/access');
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Games in display order: by league_game.sort_order (unset last), then name.
+// rows: league_game rows that each carry sort_order and games(*).
+function orderedGames(rows) {
+  return rows
+    .filter((r) => r.games)
+    .sort((a, b) =>
+      (a.sort_order ?? Infinity) - (b.sort_order ?? Infinity) || a.games.name.localeCompare(b.games.name)
+    )
+    .map((r) => r.games);
+}
+
+// Validates a league's competition length (type, reset period, dates) and returns the
+// league columns to write: { fields } or { error }. Columns that don't apply to the
+// type are cleared. start_date is included only when given.
+function buildCompetitionFields({ leagueType, resetPeriod, customPeriodDays, startDate, endDate }) {
+  if (!['tracking', 'periodic', 'dated'].includes(leagueType)) {
+    return { error: 'Invalid league type. Must be tracking, periodic, or dated' };
+  }
+  if (startDate && !DATE_RE.test(startDate)) return { error: 'Invalid start date' };
+  if (endDate && !DATE_RE.test(endDate)) return { error: 'Invalid end date' };
+
+  const fields = { league_type: leagueType, reset_period: null, custom_period_days: null, end_date: null };
+  if (startDate) fields.start_date = startDate;
+
+  if (leagueType === 'periodic') {
+    if (!['weekly', 'monthly', 'yearly', 'custom'].includes(resetPeriod)) {
+      return { error: 'Periodic leagues require a reset period (weekly, monthly, yearly, or custom)' };
+    }
+    fields.reset_period = resetPeriod;
+    if (resetPeriod === 'custom') {
+      const days = Number(customPeriodDays);
+      if (!Number.isInteger(days) || days <= 0) {
+        return { error: 'Custom period requires customPeriodDays > 0' };
+      }
+      fields.custom_period_days = days;
+    }
+  }
+
+  if (leagueType === 'dated') {
+    if (!startDate || !endDate) {
+      return { error: 'Dated leagues require both start and end dates' };
+    }
+    if (startDate > endDate) {
+      return { error: 'Start date must be before end date' };
+    }
+    fields.end_date = endDate;
+  }
+  return { fields };
+}
+
 module.exports = function (supabase) {
   const router = express.Router();
 
@@ -15,35 +67,14 @@ module.exports = function (supabase) {
 
   router.post('/create', async (req, res) => {
     const userId = req.userId;
-    const { name, gameIds, leagueType, startDate, endDate, resetPeriod, customPeriodDays, requiresStartingWord } = req.body;
+    const { name, gameIds, leagueType, requiresStartingWord } = req.body;
 
     if (!name || !gameIds || gameIds.length === 0) {
       return res.status(400).json({ error: 'Missing league name or games' });
     }
 
-    if (!leagueType || !['tracking', 'periodic', 'dated'].includes(leagueType)) {
-      return res.status(400).json({ error: 'Invalid league type. Must be tracking, periodic, or dated' });
-    }
-
-    // Validate periodic league
-    if (leagueType === 'periodic') {
-      if (!resetPeriod || !['weekly', 'monthly', 'yearly', 'custom'].includes(resetPeriod)) {
-        return res.status(400).json({ error: 'Periodic leagues require a reset period (weekly, monthly, yearly, or custom)' });
-      }
-      if (resetPeriod === 'custom' && (!customPeriodDays || customPeriodDays <= 0)) {
-        return res.status(400).json({ error: 'Custom period requires customPeriodDays > 0' });
-      }
-    }
-
-    // Validate dated league
-    if (leagueType === 'dated') {
-      if (!startDate || !endDate) {
-        return res.status(400).json({ error: 'Dated leagues require both start and end dates' });
-      }
-      if (new Date(startDate) > new Date(endDate)) {
-        return res.status(400).json({ error: 'Start date must be before end date' });
-      }
-    }
+    const competition = buildCompetitionFields(req.body);
+    if (competition.error) return res.status(400).json({ error: competition.error });
 
     // Validate starting word requirement
     if (requiresStartingWord) {
@@ -95,25 +126,9 @@ module.exports = function (supabase) {
         name,
         invite_code: inviteCode,
         created_by: userId,
-        league_type: leagueType,
         requires_starting_word: requiresStartingWord || false,
+        ...competition.fields,
       };
-
-      // Set dates based on league type
-      if (leagueType === 'dated') {
-        leaguePayload.start_date = startDate;
-        leaguePayload.end_date = endDate;
-      } else if (leagueType === 'tracking') {
-        // Optional: can set start_date for tracking leagues
-        if (startDate) leaguePayload.start_date = startDate;
-      } else if (leagueType === 'periodic') {
-        // Optional: can set start_date for periodic leagues
-        if (startDate) leaguePayload.start_date = startDate;
-        leaguePayload.reset_period = resetPeriod;
-        if (resetPeriod === 'custom') {
-          leaguePayload.custom_period_days = customPeriodDays;
-        }
-      }
 
       const { data: leagueData, error: leagueError } = await supabase
         .from('league')
@@ -124,10 +139,11 @@ module.exports = function (supabase) {
       const leagueId = leagueData[0].leagueid;
       const leagueStartDate = leagueData[0].start_date || getEasternDate();
 
-      const leagueGameRows = gameIds.map((gameid) => ({
+      const leagueGameRows = gameIds.map((gameid, i) => ({
         leagueid: leagueId,
         gameid,
-        start_date: leagueStartDate
+        start_date: leagueStartDate,
+        sort_order: i
       }));
       const { error: lgError } = await supabase
         .from('league_game')
@@ -169,18 +185,15 @@ module.exports = function (supabase) {
     const today = getEasternDate();
     const { data: activeLeagueGames, error: lgErr } = await supabase
       .from('league_game')
-      .select('leagueid, games(*)')
+      .select('leagueid, sort_order, games(*)')
       .in('leagueid', leagueIds)
       .lte('start_date', today)
       .or(`end_date.is.null,end_date.gte.${today}`);
     if (lgErr) return res.status(500).json({ error: lgErr.message });
 
-    const gamesByLeague = {};
-    for (const row of activeLeagueGames || []) {
-      if (!row.games) continue;
-      (gamesByLeague[row.leagueid] ||= []).push(row.games);
-    }
-    const leaguesWithGames = leagues.map((l) => ({ ...l, games: gamesByLeague[l.leagueid] || [] }));
+    const rowsByLeague = {};
+    for (const row of activeLeagueGames || []) (rowsByLeague[row.leagueid] ||= []).push(row);
+    const leaguesWithGames = leagues.map((l) => ({ ...l, games: orderedGames(rowsByLeague[l.leagueid] || []) }));
 
     res.json({ leagues: leaguesWithGames });
   });
@@ -193,7 +206,7 @@ module.exports = function (supabase) {
       supabase.from('league').select('*').eq('leagueid', id).single(),
       supabase
         .from('league_game')
-        .select('games(*)')
+        .select('sort_order, end_date, games(*)')
         .eq('leagueid', id)
         .lte('start_date', today)
         .or(`end_date.is.null,end_date.gte.${today}`),
@@ -205,10 +218,13 @@ module.exports = function (supabase) {
     const league = leagueRes.data;
     if (leagueRes.error || !league) return res.status(404).json({ error: 'League not found' });
 
-    const games = (gamesRes.data || []).map((r) => r.games).filter(Boolean);
+    // games: counting today (a game dropped today still counts until tomorrow).
+    // currentGames: not dropped, i.e. what the league's settings list.
+    const games = orderedGames(gamesRes.data || []);
+    const currentGames = orderedGames((gamesRes.data || []).filter((r) => r.end_date == null));
     const players = (playersRes.data || []).map((r) => r.users).filter(Boolean);
 
-    res.json({ ...league, games, players });
+    res.json({ ...league, games, currentGames, players });
   });
 
   // Add games to a league (with optional start_date for backdating)
@@ -242,10 +258,21 @@ module.exports = function (supabase) {
       return res.status(400).json({ error: 'All games are already in the league' });
     }
 
-    const rows = toAdd.map((gameid) => ({
+    const { data: last } = await supabase
+      .from('league_game')
+      .select('sort_order')
+      .eq('leagueid', leagueId)
+      .is('end_date', null)
+      .not('sort_order', 'is', null)
+      .order('sort_order', { ascending: false })
+      .limit(1);
+    const nextOrder = (last?.[0]?.sort_order ?? -1) + 1;
+
+    const rows = toAdd.map((gameid, i) => ({
       leagueid: leagueId,
       gameid,
-      start_date: effectiveStart
+      start_date: effectiveStart,
+      sort_order: nextOrder + i
     }));
     const { error: insertErr } = await supabase
       .from('league_game')
@@ -274,6 +301,111 @@ module.exports = function (supabase) {
       .eq('id', active.id);
     if (updateErr) return res.status(500).json({ error: updateErr.message });
     res.json({ success: true });
+  });
+
+  // League settings: name and competition length (type, reset period, dates).
+  // Games that started with the league move with its start date.
+  router.patch('/:id', requireLeagueMember(supabase, 'id'), async (req, res) => {
+    const { id: leagueId } = req.params;
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    if (!name) return res.status(400).json({ error: 'League name is required' });
+
+    const competition = buildCompetitionFields(req.body);
+    if (competition.error) return res.status(400).json({ error: competition.error });
+
+    try {
+      const { data: league, error: leagueErr } = await supabase
+        .from('league')
+        .select('leagueid, start_date')
+        .eq('leagueid', leagueId)
+        .single();
+      if (leagueErr || !league) return res.status(404).json({ error: 'League not found' });
+
+      const { data: updated, error: updateErr } = await supabase
+        .from('league')
+        .update({ name, ...competition.fields })
+        .eq('leagueid', leagueId)
+        .select()
+        .single();
+      if (updateErr) return res.status(400).json({ error: updateErr.message });
+
+      const oldStart = league.start_date;
+      const newStart = competition.fields.start_date;
+      if (oldStart && newStart && newStart !== oldStart) {
+        const { error: shiftErr } = await supabase
+          .from('league_game')
+          .update({ start_date: newStart })
+          .eq('leagueid', leagueId)
+          .eq('start_date', oldStart)
+          .or(`end_date.is.null,end_date.gte.${newStart}`);
+        if (shiftErr) throw shiftErr;
+      }
+
+      res.json({ league: updated });
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Replace the league's current games with gameIds, in that display order.
+  // Games left out are dropped as of today; new ones start today.
+  router.put('/:id/games', requireLeagueMember(supabase, 'id'), async (req, res) => {
+    const { id: leagueId } = req.params;
+    const { gameIds } = req.body;
+    if (!Array.isArray(gameIds) || gameIds.length === 0) {
+      return res.status(400).json({ error: 'A league needs at least one game' });
+    }
+    if (new Set(gameIds).size !== gameIds.length) {
+      return res.status(400).json({ error: 'Each game can appear only once' });
+    }
+
+    try {
+      const today = getEasternDate();
+      const { data: rows, error: rowsErr } = await supabase
+        .from('league_game')
+        .select('id, gameid, start_date, end_date')
+        .eq('leagueid', leagueId)
+        .or(`end_date.is.null,end_date.eq.${today}`);
+      if (rowsErr) throw rowsErr;
+
+      const active = new Map();
+      const endedToday = new Map();
+      for (const r of rows || []) (r.end_date == null ? active : endedToday).set(r.gameid, r);
+
+      const wanted = new Set(gameIds);
+      for (const [gameid, row] of active) {
+        if (wanted.has(gameid)) continue;
+        // Added today and removed today: it never really joined, so delete the row
+        // instead of leaving it counting for today.
+        const q = row.start_date >= today
+          ? supabase.from('league_game').delete().eq('id', row.id)
+          : supabase.from('league_game').update({ end_date: today }).eq('id', row.id);
+        const { error } = await q;
+        if (error) throw error;
+      }
+
+      for (const [i, gameid] of gameIds.entries()) {
+        const existing = active.get(gameid);
+        const reopened = !existing && endedToday.get(gameid);
+        let q;
+        if (existing) {
+          q = supabase.from('league_game').update({ sort_order: i }).eq('id', existing.id);
+        } else if (reopened) {
+          // Dropped earlier today: reopen that row so the game isn't counted twice today
+          q = supabase.from('league_game').update({ end_date: null, sort_order: i }).eq('id', reopened.id);
+        } else {
+          q = supabase.from('league_game').insert([{ leagueid: leagueId, gameid, start_date: today, sort_order: i }]);
+        }
+        const { error } = await q;
+        if (error) throw error;
+      }
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ error: err.message });
+    }
   });
 
   router.post('/join', async (req, res) => {

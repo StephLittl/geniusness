@@ -7,17 +7,17 @@
           <router-link to="/" class="nav-item" :class="{ active: $route.path === '/' }">
             Home
           </router-link>
-          <router-link to="/games/manage" class="nav-item nav-sub" :class="{ active: $route.path === '/games/manage' }">
-            Manage My Games
-          </router-link>
           <router-link to="/leagues" class="nav-item" :class="{ active: $route.path.startsWith('/leagues') }">
             Leagues
           </router-link>
           <router-link to="/stats" class="nav-item" :class="{ active: $route.path.startsWith('/stats') }">
             My Stats
           </router-link>
-          <router-link to="/connect-extension" class="nav-item nav-sub" :class="{ active: $route.path === '/connect-extension' }">
-            Connect extension
+          <router-link to="/games/manage" class="nav-item" :class="{ active: $route.path === '/games/manage' }">
+            Manage My Games
+          </router-link>
+          <router-link to="/connect-extension" class="nav-item" :class="{ active: $route.path === '/connect-extension' }">
+            Connect Extension
           </router-link>
           <button type="button" class="nav-item logout-btn" @click="logout">
             Logout
@@ -110,12 +110,6 @@ function logout() {
 .nav-item.active {
   background: rgba(255, 255, 255, 0.2);
   font-weight: 500;
-}
-
-.nav-sub {
-  padding-left: 2rem;
-  font-size: 0.9rem;
-  opacity: 0.9;
 }
 
 .logout-btn {

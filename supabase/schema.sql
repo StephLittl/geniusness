@@ -85,12 +85,14 @@ create unique index if not exists idx_only_one_starting_word_league on league(le
 -- Games included in each league (temporal: add/drop over time)
 -- start_date: when the game was added to the league
 -- end_date: when the game was dropped (NULL = still active)
+-- sort_order: see migration_add_league_game_sort_order.sql
 create table if not exists league_game (
   id uuid primary key default gen_random_uuid(),
   leagueid uuid not null references league(leagueid) on delete cascade,
   gameid uuid not null references games(gameid) on delete cascade,
   start_date date not null default current_date,
   end_date date,
+  sort_order integer, -- display position within the league (0 = first); NULL sorts last
   constraint league_game_dates_valid check (end_date is null or end_date >= start_date)
 );
 

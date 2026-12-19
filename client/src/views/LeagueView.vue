@@ -7,6 +7,8 @@
           <h1>{{ league.name }}</h1>
           <p class="current-date">{{ currentDateFormatted }}</p>
         </div>
+        <div class="header-side">
+        <button type="button" class="btn" @click="settingsOpen = true">⚙ Settings</button>
         <div v-if="league.invite_code" class="invite">
           <label>Invite code</label>
           <div class="invite-row">
@@ -14,7 +16,15 @@
             <button type="button" @click="copyInvite">Copy</button>
           </div>
         </div>
+        </div>
       </header>
+
+      <LeagueSettings
+        :league-id="league.leagueid"
+        :open="settingsOpen"
+        @close="settingsOpen = false"
+        @saved="reload"
+      />
 
       <!-- Standings at top: short leaderboard + last month in corner -->
       <section v-if="!isPersonalLeague" class="standings-top">
@@ -134,10 +144,13 @@
 import { useRoute } from 'vue-router'
 import { useUserStore } from '../store/userStore'
 import axios from 'axios'
+import LeagueSettings from '../components/LeagueSettings.vue'
 
 export default {
+  components: { LeagueSettings },
   data() {
     return {
+      settingsOpen: false,
       league: null,
       scores: [],
       loading: true,
@@ -302,6 +315,15 @@ export default {
     this.loading = false
   },
   methods: {
+    // After settings change: league, then its scores and standings for the current period
+    async reload() {
+      await this.fetchLeague()
+      if (!this.league) return
+      await Promise.all([
+        this.fetchScores(),
+        this.isPersonalLeague ? null : this.fetchAllStandings()
+      ])
+    },
     standingsRangesParam(ranges) {
       return Object.entries(ranges).map(([name, r]) => `${name}:${r.from}:${r.to}`).join(',')
     },
@@ -552,6 +574,11 @@ export default {
   margin: 0.25rem 0 0 0;
   font-size: 0.9rem;
   color: #666;
+}
+.header-side {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
 }
 .invite {
   margin-top: 0.5rem;

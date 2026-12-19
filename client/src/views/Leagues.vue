@@ -14,49 +14,37 @@
       <p>Create one or join with an invite code.</p>
     </section>
     <section v-else class="leagues-grid">
-      <div v-for="league in leagues" :key="league.leagueid" class="league-card">
-        <div class="league-header">
-          <router-link :to="`/leagues/${league.leagueid}`" class="league-name">
-            {{ league.name }}
-          </router-link>
-          <span class="league-meta">
-            {{ league.games?.length || 0 }} games
-            · {{ league.end_date ? `ends ${league.end_date}` : 'indefinite' }}
-          </span>
-        </div>
-        <div class="standings-overview">
-          <div class="overall-standing-card">
-            <h3>Current Standings</h3>
-            <p class="scoring-hint">{{ periodLabel(league.leagueid) }} · lower pts = better</p>
-            <div class="standings-list">
-              <div
-                v-for="player in withRanks(leagueStandings[league.leagueid]?.overallStandings || []).slice(0, 5)"
-                :key="player.userId"
-                class="standing-row"
-                :class="{ 'is-you': player.userId === store.user?.id }"
-              >
-                <span class="rank">{{ player.rank }}</span>
-                <span class="player-name">{{ player.username }}</span>
-                <span class="player-points">{{ player.totalPoints }} pts</span>
-              </div>
-              <div v-if="!leagueStandings[league.leagueid]?.overallStandings?.length" class="no-scores">
-                No scores yet
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <LeagueBoard
+        v-for="league in leagues"
+        :key="league.leagueid"
+        :league="league"
+        :standings="leagueStandings[league.leagueid] || null"
+        :current-user-id="store.user?.id"
+        show-settings
+        @settings="settingsLeagueId = league.leagueid"
+      />
     </section>
+
+    <LeagueSettings
+      :league-id="settingsLeagueId"
+      :open="!!settingsLeagueId"
+      @close="settingsLeagueId = null"
+      @saved="loadData"
+    />
   </div>
 </template>
 
 <script>
 import { useUserStore } from '../store/userStore'
 import axios from 'axios'
+import LeagueBoard from '../components/LeagueBoard.vue'
+import LeagueSettings from '../components/LeagueSettings.vue'
 
 export default {
+  components: { LeagueBoard, LeagueSettings },
   data() {
     return {
+      settingsLeagueId: null,
       leagues: [],
       loading: true,
       leagueStandings: {}
@@ -89,19 +77,6 @@ export default {
       } finally {
         this.loading = false
       }
-    },
-    // Ranks sharing a rank on equal points (1, 1, 3)
-    withRanks(list) {
-      let rank = 0
-      return list.map((p, i) => {
-        if (i === 0 || p.totalPoints !== list[i - 1].totalPoints) rank = i + 1
-        return { ...p, rank }
-      })
-    },
-    periodLabel(leagueId) {
-      const s = this.leagueStandings[leagueId]
-      if (!s?.from) return ''
-      return s.from === s.to ? s.from : `${s.from} – ${s.to}`
     }
   }
 }
@@ -145,87 +120,9 @@ export default {
   background: #1e3d28;
 }
 .leagues-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
-  gap: 1.5rem;
-}
-.league-card {
-  padding: 1.5rem;
-  background: white;
-  border: 1px solid #4a7c59;
-  border-radius: 8px;
-}
-.league-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 1.5rem;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.league-name {
-  font-size: 1.25rem;
-  font-weight: 500;
-  text-decoration: none;
-  color: #2d5a3d;
-}
-.league-name:hover {
-  text-decoration: underline;
-}
-.league-meta {
-  font-size: 0.9rem;
-  color: #666;
-}
-.standings-overview {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-}
-.overall-standing-card h3 {
-  margin: 0 0 0.25rem 0;
-  font-size: 1rem;
-  color: #2d5a3d;
-}
-.scoring-hint {
-  font-size: 0.8rem;
-  color: #666;
-  margin: 0 0 0.75rem 0;
-}
-.standings-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-.standing-row {
-  display: grid;
-  grid-template-columns: 30px 1fr auto;
-  gap: 0.75rem;
-  align-items: center;
-  padding: 0.5rem;
-  border-radius: 4px;
-}
-.standing-row:hover {
-  background: #f0f8f0;
-}
-.standing-row.is-you {
-  background: #e8f5e9;
-  font-weight: 500;
-}
-.rank {
-  font-weight: bold;
-  color: #2d5a3d;
-}
-.player-name {
-  color: #333;
-}
-.player-points {
-  font-weight: 500;
-  color: #2d5a3d;
-}
-.no-scores {
-  color: #666;
-  font-style: italic;
-  padding: 0.5rem;
 }
 .loading,
 .empty {

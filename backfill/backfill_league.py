@@ -39,6 +39,24 @@ CROSSWORD_HANDICAP_ALWAYS = {"sary", "stolowd"}
 SAL_HANDICAP_CUTOFF_DATE = "2024-11-24"  # on or after this date, sal no longer gets handicap reversal
 PLAYERS = {"sary", "sal", "bob", "stolowd"}
 
+# Values the sheet holds for a game nobody entered (as typed, before any conversion).
+# A player-day where EVERY game has its placeholder value means "no scores uploaded",
+# and is skipped so those days are missing in the DB instead of fake scores.
+# (Placeholders on days the player did play other games are kept: they may be real results,
+# e.g. a real Connections fail.)
+PLACEHOLDER_VALUES = {
+    "crossword": {1800},
+    "connections": {0},
+    "pyramid": {300},
+    "bee": {0},
+    "wordle": {0},
+    "keyword": {60},
+    "quintumble": {0},
+    "bracketcity": {0},
+    "waffle": {0},
+    "flashback": {0},
+}
+
 
 def _crossword_gets_handicap_reversal(player: str, date: str) -> bool:
     """True if this player's crossword score was handicapped on this date (so we reverse it)."""
@@ -263,6 +281,7 @@ def process_file(path: Path) -> tuple[list[dict], list[tuple[str, str]]]:
             val = parse_score_cell(row[score_col])
             if val is None:
                 continue
+            is_placeholder = val in PLACEHOLDER_VALUES.get(game_name, set())
             # Reverse handicap for crossword + sary/stolowd
             if is_crossword and _crossword_gets_handicap_reversal(player, date):
                 h = handicaps[date_idx] if date_idx < len(handicaps) else None
@@ -288,9 +307,22 @@ def process_file(path: Path) -> tuple[list[dict], list[tuple[str, str]]]:
                 "game_slug": slug,
                 "player": player,
                 "raw_score": round(val, 4) if isinstance(val, float) else val,
+                "_placeholder": is_placeholder,
             })
 
     return scores, starting_words
+
+
+def drop_placeholder_days(scores: list[dict]) -> list[dict]:
+    """Remove every score of a (player, date) whose games all hold placeholder values."""
+    all_placeholder: dict[tuple[str, str], bool] = {}
+    for s in scores:
+        k = (s["player"], s["date"])
+        all_placeholder[k] = all_placeholder.get(k, True) and s["_placeholder"]
+    dropped = {k for k, v in all_placeholder.items() if v}
+    if dropped:
+        print(f"Skipping {len(dropped)} player-day(s) with only placeholder values (no scores uploaded).", file=sys.stderr)
+    return [s for s in scores if (s["player"], s["date"]) not in dropped]
 
 
 def main():
@@ -320,6 +352,11 @@ def main():
         action="store_true",
         help="Score INSERTs use ON CONFLICT (user_id, game_id, date) DO UPDATE, so the CSV overwrites existing rows.",
     )
+    ap.add_argument(
+        "--keep-placeholder-days",
+        action="store_true",
+        help="Don't skip player-days where every game has its placeholder value (old behaviour).",
+    )
     ap.add_argument("--no-league-games", action="store_true", help="Don't emit league_game INSERTs")
     args = ap.parse_args()
 
@@ -336,6 +373,10 @@ def main():
             continue
         scores, words = process_file(path)
         scores = [s for s in scores if _in_range(s["date"])]
+        if not args.keep_placeholder_days:
+            scores = drop_placeholder_days(scores)
+        for s in scores:
+            s.pop("_placeholder", None)
         words = [(d, w) for d, w in words if _in_range(d)]
         for s in scores:
             s["_source"] = str(path)

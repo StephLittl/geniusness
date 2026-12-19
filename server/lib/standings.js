@@ -36,7 +36,7 @@ async function loadScores(supabase, userIds, gameIds, from, to) {
 async function loadLeagueContext(supabase, leagueId) {
   const [leagueRes, gamesRes, playersRes] = await Promise.all([
     supabase.from('league').select('*').eq('leagueid', leagueId).single(),
-    supabase.from('league_game').select('gameid, start_date, end_date, games(*)').eq('leagueid', leagueId),
+    supabase.from('league_game').select('gameid, start_date, end_date, sort_order, games(*)').eq('leagueid', leagueId),
     supabase.from('league_player').select('userid, users(user_id, username)').eq('leagueid', leagueId),
   ]);
   if (leagueRes.error || !leagueRes.data) return null;
@@ -122,7 +122,6 @@ function computeStandings({ scores, leagueGames, userIds, userMap, handicaps }) 
       const gameScores = dateScores
         .filter((s) => s.game_id === gameId)
         .map((s) => ({ ...s, adjusted: getAdjustedScore(s, date) }));
-      if (!gameScores.length) continue;
 
       const isLowerBetter = gameMap[gameId]?.score_type === 'lower_better';
       gameScores.sort((a, b) => (isLowerBetter ? a.adjusted - b.adjusted : b.adjusted - a.adjusted));
@@ -131,6 +130,14 @@ function computeStandings({ scores, leagueGames, userIds, userMap, handicaps }) 
       for (const item of assignPoints(gameScores, (s) => s.adjusted)) {
         byUser[item.user_id] = item.points;
         if (item.user_id in totals) totals[item.user_id] += item.points;
+      }
+      // A player with no score for this game gets the worst possible rank: one point per
+      // player in the league, however many others have played it (4 players → 4 points).
+      const missingPoints = userIds.length;
+      for (const userId of userIds) {
+        if (userId in byUser) continue;
+        byUser[userId] = missingPoints;
+        totals[userId] += missingPoints;
       }
     }
 
@@ -175,7 +182,7 @@ async function standingsForRanges(supabase, leagueId, ranges, ctx = null) {
     const inRange = scores.filter((s) => (!from || s.date >= from) && (!to || s.date <= to));
     standings[name] = computeStandings({ ...ctx, scores: inRange, handicaps });
   }
-  return { league: ctx.league, standings };
+  return { league: ctx.league, standings, scores };
 }
 
 module.exports = {

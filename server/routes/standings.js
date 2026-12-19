@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireLeagueMember } = require('../lib/access');
 const { getScoreDateRange } = require('../lib/periods');
+const { getEasternDate } = require('../lib/dateUtils');
 const { loadLeagueContext, standingsForRanges } = require('../lib/standings');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -29,13 +30,52 @@ module.exports = function (supabase) {
         .eq('userid', req.userId);
       if (error) throw error;
 
+      const today = getEasternDate();
       const results = await Promise.all(
         (memberships || []).map(async ({ leagueid }) => {
           const ctx = await loadLeagueContext(supabase, leagueid);
           if (!ctx) return null;
-          const range = getScoreDateRange(ctx.league);
-          const r = await standingsForRanges(supabase, leagueid, { current: range }, ctx);
-          return [leagueid, { ...range, overallStandings: r.standings.current.overallStandings }];
+          const range = getScoreDateRange(ctx.league, 0, today);
+          const r = await standingsForRanges(
+            supabase, leagueid, { current: range, today: { from: today, to: today } }, ctx
+          );
+
+          // How many of today's league games each player has a score for
+          const activeToday = ctx.leagueGames.filter(
+            (lg) => lg.start_date <= today && (!lg.end_date || lg.end_date >= today) && lg.games
+          );
+          const gamesToday = new Set(activeToday.map((lg) => lg.gameid));
+          const playedToday = Object.fromEntries(ctx.userIds.map((id) => [id, 0]));
+          const todayScores = [];
+          for (const s of r.scores) {
+            if (s.date !== today || !gamesToday.has(s.game_id) || !(s.user_id in playedToday)) continue;
+            playedToday[s.user_id]++;
+            todayScores.push({ userId: s.user_id, gameId: s.game_id, score: s.score });
+          }
+          // { gameId: { userId: points } } for today (1 = best, handicaps applied)
+          const todayGamePoints = Object.fromEntries(
+            Object.entries(r.standings.today.gameStandings).map(([gameId, byDate]) => [gameId, byDate[today] || {}])
+          );
+
+          return [leagueid, {
+            ...range,
+            overallStandings: r.standings.current.overallStandings,
+            players: ctx.userIds.map((userId) => ({ userId, username: ctx.userMap[userId]?.username || '—' })),
+            gameCount: gamesToday.size,
+            // In the league's display order (sort_order, unset last), then by name
+            games: [...activeToday]
+              .sort((a, b) =>
+                (a.sort_order ?? Infinity) - (b.sort_order ?? Infinity) || a.games.name.localeCompare(b.games.name)
+              )
+              .map(({ games: g }) => ({ gameid: g.gameid, name: g.name, slug: g.slug, color: g.color, score_type: g.score_type })),
+            todayScores,
+            todayGamePoints,
+            playedToday,
+            // Points each player earns for today so far (today's rank on summed game points)
+            todayPoints: Object.fromEntries(
+              r.standings.today.overallStandings.map((p) => [p.userId, p.totalPoints])
+            ),
+          }];
         })
       );
       res.json({ standings: Object.fromEntries(results.filter(Boolean)) });

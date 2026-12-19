@@ -2,7 +2,6 @@
   <div class="home-page">
     <div class="main-content">
       <h1 class="page-title">Daily Scores</h1>
-      <p class="greeting">Hi, {{ user?.username || user?.email || 'there' }}.</p>
 
       <!-- Starting Wordle Word Display -->
       <div v-if="startingWord && startingWordLeague" class="starting-word-banner">
@@ -28,8 +27,31 @@
           <div v-if="userGames.length === 0" class="empty">
             <p>No games selected. <router-link to="/games/select">Select your games</router-link></p>
           </div>
-          <div v-else class="score-entries">
-            <div v-for="game in userGames" :key="game.gameid" class="score-entry" :style="{ borderLeftColor: game.color || '#4a7c59' }">
+          <template v-else>
+          <!-- Games already scored today shrink to a chip; Re-enter turns one back into a full card -->
+          <div v-if="doneGames.length" class="done-games">
+            <span class="done-label">{{ pendingGames.length ? 'Done today' : 'All done for today 🎉' }}</span>
+            <div
+              v-for="game in doneGames"
+              :key="game.gameid"
+              class="done-chip"
+              :style="{ borderLeftColor: game.color || '#4a7c59' }"
+            >
+              <span class="done-name">{{ game.name }}</span>
+              <span class="done-score" :style="{ color: game.color || '#2d5a3d' }">
+                {{ formatScore(todayScoresByGame[String(game.gameid)].score, game.slug) }}
+              </span>
+              <button
+                type="button"
+                class="done-edit"
+                @click="showReenter(game.gameid)"
+                :title="`Re-enter ${game.name}`"
+                :aria-label="`Re-enter ${game.name}`"
+              >✎</button>
+            </div>
+          </div>
+          <div v-if="pendingGames.length" class="score-entries">
+            <div v-for="game in pendingGames" :key="game.gameid" class="score-entry" :style="{ borderLeftColor: game.color || '#4a7c59' }">
               <div class="entry-form">
                 <div class="game-header">
                   <label>{{ game.name }}</label>
@@ -324,65 +346,41 @@
                     <button v-else type="button" @click="updateScore(game.gameid)">Re-enter</button>
                   </div>
                 </template>
-                <!-- Show score if it exists and not re-entering -->
-                <div v-if="todayScoresByGame && todayScoresByGame[String(game.gameid)] && reenteringGame !== game.gameid" class="current-score-display">
-                  <div class="score-row">
-                    <span class="score-label">Score:</span>
-                    <span class="score-value" :style="{ color: game.color || '#2d5a3d' }">
-                      {{ formatScore(todayScoresByGame[String(game.gameid)].score, game.slug) }}
-                    </span>
-                    <button type="button" @click="showReenter(game.gameid)" class="reenter-btn-small">
-                      Re-enter
-                    </button>
-                  </div>
-                  <div class="league-names" v-if="getLeagueNamesForGame(game.gameid).length > 0">
-                    <span v-for="leagueName in getLeagueNamesForGame(game.gameid)" :key="leagueName" class="league-tag">
-                      {{ leagueName }}
-                    </span>
-                  </div>
-                </div>
               </div>
             </div>
           </div>
+          </template>
         </section>
       </template>
-    </div>
 
-    <!-- Leagues Sidebar -->
-    <aside class="leagues-sidebar">
-      <h2>My Leagues</h2>
-      <div v-if="loading" class="leagues-list-sidebar" aria-busy="true">
-        <div v-for="n in 2" :key="n" class="league-item-sidebar skeleton-league">
-          <div class="skeleton-line skeleton-title"></div>
-          <div class="skeleton-line skeleton-short"></div>
+      <!-- League scoreboards: same table as the Leagues page -->
+      <section class="home-leagues">
+        <div class="home-leagues-header">
+          <h2>My Leagues</h2>
+          <router-link to="/leagues" class="btn-link">Manage leagues</router-link>
         </div>
-      </div>
-      <div v-else-if="leaguesDisplayedInSidebar.length === 0" class="empty-sidebar">
-        <p>No leagues yet.</p>
-        <router-link to="/leagues/create" class="btn-link">Create one</router-link>
-      </div>
-      <div v-else class="leagues-list-sidebar">
-        <div v-for="league in leaguesDisplayedInSidebar" :key="league.leagueid" class="league-item-sidebar">
-          <router-link :to="`/leagues/${league.leagueid}`" class="league-link">
-            {{ league.name }}
-          </router-link>
-          <div class="league-standings-preview">
-            <div class="overall-preview">
-              <span class="preview-label">Leader:</span>
-              <span v-if="!leagueStandings[league.leagueid]" class="skeleton-line skeleton-leader" aria-label="Loading leader"></span>
-              <span v-else class="top-player">
-                {{ getTopPlayer(league.leagueid) }}
-              </span>
-            </div>
-            <span class="handicap-hint">Standings use ranking pts; handicaps applied where set.</span>
+        <div v-if="loading" class="home-leagues-list" aria-busy="true">
+          <div v-for="n in 2" :key="n" class="skeleton-league">
+            <div class="skeleton-line skeleton-title"></div>
+            <div class="skeleton-line skeleton-short"></div>
+            <div class="skeleton-line skeleton-short"></div>
           </div>
         </div>
-      </div>
-      <div class="sidebar-actions">
-        <router-link to="/leagues/create" class="btn-link">Create League</router-link>
-        <router-link to="/leagues/join" class="btn-link">Join League</router-link>
-      </div>
-    </aside>
+        <div v-else-if="displayedLeagues.length === 0" class="empty-leagues">
+          <p>No leagues yet. <router-link to="/leagues" class="btn-link">Create or join one</router-link></p>
+        </div>
+        <div v-else class="home-leagues-list">
+          <LeagueBoard
+            v-for="league in displayedLeagues"
+            :key="league.leagueid"
+            :league="league"
+            :standings="leagueStandings[league.leagueid] || null"
+            :current-user-id="store.user?.id"
+          />
+        </div>
+      </section>
+    </div>
+
   </div>
 </template>
 
@@ -391,8 +389,10 @@ import { useRouter } from 'vue-router'
 import { useUserStore } from '../store/userStore'
 import { storeToRefs } from 'pinia'
 import axios from 'axios'
+import LeagueBoard from '../components/LeagueBoard.vue'
 
 export default {
+  components: { LeagueBoard },
   data() {
     return {
       leagues: [],
@@ -415,8 +415,20 @@ export default {
     return { store, user }
   },
   computed: {
-    leaguesDisplayedInSidebar() {
+    displayedLeagues() {
       return (this.leagues || []).filter(l => (l.name || '').toLowerCase() !== 'personal')
+    },
+    // Games still needing a score today, plus the one being re-entered: shown as full cards
+    pendingGames() {
+      return this.userGames.filter(
+        (g) => this.reenteringGame === g.gameid || !this.todayScoresByGame[String(g.gameid)]
+      )
+    },
+    // Games with today's score saved: shown as compact chips
+    doneGames() {
+      return this.userGames.filter(
+        (g) => this.reenteringGame !== g.gameid && this.todayScoresByGame[String(g.gameid)]
+      )
     },
     todayScoresByGame() {
       const map = {}
@@ -484,7 +496,7 @@ export default {
       } finally {
         this.loading = false
       }
-      // Standings are slow and only feed the "Leader" line, so don't hold the page for them
+      // Standings are slow, so don't hold the score cards for them; the boards show placeholders
       this.loadStandings()
     },
     initScoreForms() {
@@ -529,27 +541,18 @@ export default {
     hasParseOption(slug) {
       return !['crossword', 'keyword'].includes(slug)
     },
-    // Current-period standings for all leagues in one request
+    // Current-period standings and today's games played, for all leagues in one request
     async loadStandings() {
       try {
         const res = await axios.get('/api/standings/my')
-        const standings = {}
-        for (const [leagueId, s] of Object.entries(res.data.standings || {})) {
-          standings[leagueId] = { overall: s.overallStandings || [] }
-        }
-        this.leagueStandings = standings
+        this.leagueStandings = res.data.standings || {}
       } catch (err) {
         console.error(err)
-        // Stop the loading placeholders: show "—" instead
+        // Stop the loading placeholders
         this.leagueStandings = Object.fromEntries(
-          this.leaguesDisplayedInSidebar.map((l) => [l.leagueid, { overall: [] }])
+          this.displayedLeagues.map((l) => [l.leagueid, { overallStandings: [], players: [] }])
         )
       }
-    },
-    getTopPlayer(leagueId) {
-      const standings = this.leagueStandings[leagueId]?.overall
-      if (!standings || standings.length === 0) return '—'
-      return `${standings[0].username} (${standings[0].totalPoints} pts)`
     },
     async submitScore(gameId) {
       const game = this.userGames.find(g => g.gameid === gameId)
@@ -796,11 +799,6 @@ export default {
         alert(err.response?.data?.error || 'Failed to update score')
       }
     },
-    getLeagueNamesForGame(gameId) {
-      return this.leagues
-        .filter(l => l.games?.some(g => g.gameid === gameId))
-        .map(l => l.name)
-    },
     // Helper function to get today's date in Eastern time zone
     getEasternDate() {
       const now = new Date();
@@ -841,13 +839,8 @@ export default {
 
 <style scoped>
 .home-page {
-  display: grid;
-  grid-template-columns: 1fr 300px;
-  gap: 2rem;
-  align-items: start;
-  width: calc(100% + 4rem);
-  margin: -2rem 0 -2rem -2rem;
-  padding: 2rem;
+  max-width: 1200px;
+  margin: 0 auto;
 }
 .main-content {
   min-width: 0;
@@ -860,12 +853,7 @@ export default {
 }
 .page-title {
   font-size: 1.5rem;
-  margin-bottom: 0.5rem;
-}
-.greeting {
-  margin: 0 0 1rem;
-  color: #666;
-  font-size: 0.9rem;
+  margin-bottom: 1rem;
 }
 .starting-word-banner {
   background: #2d5a3d;
@@ -915,7 +903,7 @@ export default {
 }
 .score-entries {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 1rem;
   align-items: start;
   justify-items: start;
@@ -925,13 +913,19 @@ export default {
   padding: 0;
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 1100px) {
+  .score-entries {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media (max-width: 850px) {
   .score-entries {
     grid-template-columns: repeat(2, 1fr);
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 560px) {
   .score-entries {
     grid-template-columns: 1fr;
   }
@@ -1387,18 +1381,6 @@ export default {
 .reenter-btn-small:hover {
   background: #e0f0e0;
 }
-.league-names {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.league-tag {
-  font-size: 0.85rem;
-  padding: 0.25rem 0.5rem;
-  background: #f0f8f0;
-  border-radius: 4px;
-  color: #2d5a3d;
-}
 .cancel-btn-top {
   position: absolute;
   top: 0;
@@ -1424,91 +1406,84 @@ export default {
   background: #f0f0f0;
   color: #333;
 }
-.leagues-sidebar {
-  background: #f0f8f0;
-  padding: 1.5rem;
-  border-radius: 8px;
-  border: 1px solid #4a7c59;
+/* Games already scored today */
+.done-games {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  width: 100%;
 }
-.leagues-sidebar h2 {
-  margin-top: 0;
+.done-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #666;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-right: 0.25rem;
+}
+.done-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.65rem;
+  background: white;
+  border: 1px solid #dfe8e1;
+  border-left: 4px solid #4a7c59;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+.done-name {
+  color: #2d5a3d;
+  font-weight: 500;
+}
+.done-score {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.done-edit {
+  border: none;
+  background: transparent;
+  color: #888;
+  cursor: pointer;
+  padding: 0.1rem 0.3rem;
+  border-radius: 4px;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+.done-edit:hover {
+  background: #f0f8f0;
+  color: #2d5a3d;
+}
+
+/* League scoreboards */
+.home-leagues {
+  width: 100%;
+}
+.home-leagues-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 1rem;
+}
+.home-leagues-header h2 {
+  margin: 0;
   color: #2d5a3d;
   font-size: 1.25rem;
 }
-.empty-sidebar {
+.home-leagues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+.empty-leagues {
   color: #666;
-  text-align: center;
-  padding: 1rem 0;
 }
 .btn-link {
-  display: inline-block;
-  margin-top: 0.5rem;
   color: #2d5a3d;
   text-decoration: underline;
-}
-.leagues-list-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  margin-bottom: 1.5rem;
-}
-.league-item-sidebar {
-  padding: 1rem;
-  background: white;
-  border-radius: 6px;
-  border: 1px solid #4a7c59;
-}
-.league-link {
-  display: block;
-  font-weight: 500;
-  color: #2d5a3d;
-  text-decoration: none;
-  margin-bottom: 0.75rem;
-}
-.league-link:hover {
-  text-decoration: underline;
-}
-.league-standings-preview {
-  font-size: 0.85rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-.overall-preview {
-  display: flex;
-  justify-content: space-between;
-  color: #666;
-}
-.preview-label {
-  font-weight: 500;
-}
-.top-player {
-  color: #2d5a3d;
-  font-weight: 500;
-}
-.handicap-hint {
-  font-size: 0.75rem;
-  color: #888;
-  font-style: italic;
-}
-.sidebar-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding-top: 1rem;
-  border-top: 1px solid #4a7c59;
-}
-.sidebar-actions .btn-link {
-  text-align: center;
-  padding: 0.5rem;
-  background: white;
-  border: 1px solid #4a7c59;
-  border-radius: 4px;
-  text-decoration: none;
-  color: #2d5a3d;
-}
-.sidebar-actions .btn-link:hover {
-  background: #e8f5e9;
+  font-size: 0.9rem;
 }
 .loading,
 .empty {
@@ -1523,7 +1498,10 @@ export default {
   gap: 1rem;
 }
 .skeleton-league {
-  border-color: #dfe8e1;
+  padding: 1.25rem 1.5rem;
+  background: white;
+  border: 1px solid #dfe8e1;
+  border-radius: 8px;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -1538,7 +1516,6 @@ export default {
 .skeleton-title { height: 1rem; width: 45%; }
 .skeleton-input { height: 2.25rem; width: 85%; }
 .skeleton-short { height: 0.75rem; width: 70%; }
-.skeleton-leader { display: inline-block; height: 0.85rem; width: 6rem; }
 @keyframes skeleton-shimmer {
   from { background-position: 200% 0; }
   to { background-position: -200% 0; }
