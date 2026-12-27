@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const { generateInviteCode } = require('../lib/inviteCode');
 const wordleWords = require('../lib/wordleWords');
@@ -616,14 +617,10 @@ module.exports = function (supabase) {
         return res.status(500).json({ error: 'Word list is empty. Please populate wordleWords.js' });
       }
 
-      // Use date as seed for consistent word selection per day
-      // Simple hash function to convert date string to a number
-      const dateHash = today.split('').reduce((acc, char) => {
-        return ((acc << 5) - acc) + char.charCodeAt(0);
-      }, 0);
-      const seed = Math.abs(dateHash);
-      const wordIndex = seed % wordleWords.length;
-      const selectedWord = wordleWords[wordIndex].toUpperCase();
+      // Hash the date so every request on the same day picks the same word,
+      // while consecutive days land far apart in the list
+      const seed = crypto.createHash('sha256').update(today).digest().readUInt32BE(0);
+      const selectedWord = wordleWords[seed % wordleWords.length].toLowerCase();
 
       // Save the word to the database
       const { error: insertErr } = await supabase
@@ -634,7 +631,8 @@ module.exports = function (supabase) {
           word: selectedWord
         }]);
 
-      if (insertErr) {
+      // 23505: another request saved today's word first; it picked the same one
+      if (insertErr && insertErr.code !== '23505') {
         console.error('Error saving starting word:', insertErr);
         return res.status(500).json({ error: 'Failed to save starting word' });
       }

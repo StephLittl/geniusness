@@ -3,15 +3,6 @@
     <div class="main-content">
       <h1 class="page-title">Daily Scores</h1>
 
-      <!-- Starting Wordle Word Display -->
-      <div v-if="startingWord && startingWordLeague" class="starting-word-banner">
-        <div class="starting-word-content">
-          <span class="starting-word-label">Today's Starting Wordle Word</span>
-          <span class="starting-word-value">{{ startingWord }}</span>
-          <span class="starting-word-league">for {{ startingWordLeague }}</span>
-        </div>
-      </div>
-
       <!-- Placeholder cards the same size as the real ones, so nothing jumps when data arrives -->
       <section v-if="loading" class="daily-scores" aria-busy="true" aria-label="Loading your games">
         <div class="score-entries">
@@ -55,6 +46,11 @@
               <div class="entry-form">
                 <div class="game-header">
                   <label>{{ game.name }}</label>
+                  <span
+                    v-if="game.slug === 'wordle' && startingWord"
+                    class="starting-word"
+                    :title="`Today's starting word for ${startingWordLeague}`"
+                  >Start: <strong>{{ startingWord }}</strong></span>
                   <div class="info-tooltip" v-if="game.scoring_info">
                     <span class="info-icon">i</span>
                     <div class="tooltip-content">{{ formatScoringInfo(game.scoring_info) }}</div>
@@ -524,7 +520,8 @@ export default {
           axios.get('/api/league/my', { params: { userId: this.store.user.id } }),
           axios.get(`/api/user-games/${this.store.user.id}`),
           axios.get(`/api/scores/today/${this.store.user.id}`),
-          axios.get('/api/league/starting-word/today')
+          // The starting word is optional: if it fails, still show the rest of the page
+          axios.get('/api/league/starting-word/today').catch(() => ({ data: {} }))
         ])
         this.leagues = leaguesRes.data.leagues || []
         this.userGames = gamesRes.data.games || []
@@ -915,36 +912,17 @@ export default {
   font-size: 1.5rem;
   margin-bottom: 1rem;
 }
-.starting-word-banner {
-  background: #2d5a3d;
-  color: white;
-  padding: 0.75rem 1rem;
-  border-radius: 6px;
-  margin-bottom: 1.5rem;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-}
-.starting-word-content {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-.starting-word-label {
-  font-weight: 500;
-  font-size: 0.9rem;
-}
-.starting-word-value {
-  font-weight: bold;
-  font-size: 1.2rem;
-  letter-spacing: 0.1em;
-  background: rgba(255, 255, 255, 0.2);
-  padding: 0.25rem 0.75rem;
+.starting-word {
+  font-size: 0.8rem;
+  color: #2d5a3d;
+  background: #e8f0ea;
+  padding: 0.1rem 0.5rem;
   border-radius: 4px;
+  white-space: nowrap;
 }
-.starting-word-league {
-  font-size: 0.85rem;
-  opacity: 0.9;
-  font-style: italic;
+.starting-word strong {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 .daily-scores {
   margin-bottom: 2rem;
