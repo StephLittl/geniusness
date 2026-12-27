@@ -3,13 +3,13 @@ const { requireLeagueMember, requireSelf } = require('../lib/access');
 const { loadScores, loadHandicaps, handicapMultiplier } = require('../lib/standings');
 
 // Extra facts about a score shown to other players (e.g. { errors: 2 } for Keyword,
-// { hints: 1 } for Quintumble): a flat object of numbers, or null.
+// { hints: 1 } for Quintumble, { round_1: 75, ... } for Size It Up): a flat object of numbers, or null.
 function cleanDetails(details) {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
   const out = {};
   for (const [k, v] of Object.entries(details)) {
     const n = Number(v);
-    if (/^[a-z_]{1,20}$/i.test(k) && v !== null && v !== '' && Number.isFinite(n)) out[k] = n;
+    if (/^[a-z_][a-z0-9_]{0,19}$/i.test(k) && v !== null && v !== '' && Number.isFinite(n)) out[k] = n;
   }
   return Object.keys(out).length ? out : null;
 }

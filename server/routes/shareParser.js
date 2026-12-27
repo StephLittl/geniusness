@@ -41,8 +41,21 @@ function parseShareString(shareText, parser, gameSlug) {
     }
   }
 
+  // Size It Up (Magnitudle): "Size It Up #140\n\nScore: 374/500\n\n🟥🟥🟥🟥⬜ 75\n...".
+  // Score = total points (0-500, five rounds of up to 100). Never the puzzle number.
+  // Without the total line, add up the five round lines.
+  if (gameSlug === 'size-it-up' && shareText && typeof shareText === 'string') {
+    const total = shareText.match(/Score:\s*(\d{1,3})\s*\/\s*500/i) || shareText.match(/\b(\d{1,3})\s*\/\s*500\b/);
+    if (total) {
+      const score = parseInt(total[1], 10);
+      if (score >= 0 && score <= 500) return score;
+    }
+    const rounds = [...shareText.matchAll(/^[^\S\n]*[🟥⬜]+[^\S\n]+(\d{1,3})[^\S\n]*$/gmu)].map((m) => parseInt(m[1], 10));
+    if (rounds.length === 5 && rounds.every((n) => n <= 100)) return rounds.reduce((a, b) => a + b, 0);
+  }
+
   if (!parser) return null;
-  
+
   try {
     if (parser.pattern_type === 'regex') {
       // Special handling for Connections: count lines that aren't all one color
@@ -211,9 +224,16 @@ function parseShareString(shareText, parser, gameSlug) {
 // Keyword: { errors, time } from "Time: X, Errors: Y". Quintumble: { hints, time } from
 // "🎯 87  🟪 2  ⌛ 3:15", where 🟪 is the number of letters revealed. Bracket City:
 // { wrong_guesses, clues_peeked, answers_revealed } from the Atlantic's share lines
-// ("Wrong guesses: 1", "Peeks: 0", "Answers Revealed: 0").
+// ("Wrong guesses: 1", "Peeks: 0", "Answers Revealed: 0"). Size It Up: { round_1 ... round_5 }
+// from the round lines ("🟥🟥🟥🟥⬜ 75").
 function parseDetails(shareText, gameSlug) {
   if (typeof shareText !== 'string') return null;
+  if (gameSlug === 'size-it-up') {
+    const rounds = [...shareText.matchAll(/^[^\S\n]*[🟥⬜]+[^\S\n]+(\d{1,3})[^\S\n]*$/gmu)].map((m) => parseInt(m[1], 10));
+    if (rounds.length === 5 && rounds.every((n) => n <= 100)) {
+      return Object.fromEntries(rounds.map((n, i) => ['round_' + (i + 1), n]));
+    }
+  }
   if (gameSlug === 'keyword') {
     const m = shareText.match(/Time:\s*(\d+).*?Errors:\s*(\d+)/is) || shareText.trim().match(/^(\d+)\s*,\s*(\d+)$/);
     if (m) return { time: parseInt(m[1], 10), errors: parseInt(m[2], 10) };
@@ -263,15 +283,16 @@ module.exports = function (supabase) {
       
       let score = null;
       
-      if (['wordle', 'keyword', 'crossword', 'mini-crossword', 'midi-crossword'].includes(gameSlug)) {
+      if (['wordle', 'keyword', 'crossword', 'mini-crossword', 'midi-crossword', 'size-it-up'].includes(gameSlug)) {
         score = parseShareString(shareText, parser, gameSlug);
       }
       if ((score === null || isNaN(score)) && !parserRes.error && parser) {
         score = parseShareString(shareText, parser, gameSlug);
       }
       
-      // Fallback: try to extract any number from the text
-      if (score === null || isNaN(score)) {
+      // Fallback: try to extract any number from the text (not for Size It Up, whose
+      // first number is the puzzle number)
+      if ((score === null || isNaN(score)) && gameSlug !== 'size-it-up') {
         const numbers = shareText.match(/\d+(?:\.\d+)?/g);
         if (numbers && numbers.length > 0) {
           // Wordle: score is 1-6 (guesses). Prefer a number that looks like "X/6"

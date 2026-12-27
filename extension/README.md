@@ -78,6 +78,7 @@ The extension injects **Send to Geniusness** on these sites:
 - **Pyramid Scheme** — [buzzfeed.com/pyramid-scheme](https://www.buzzfeed.com/pyramid-scheme)
 - **Keyword** — [washingtonpost.com/games/keyword](https://www.washingtonpost.com/games/keyword/)
 - **Quintumble** — [quintumble.com](https://quintumble.com/#)
+- **Size It Up** — [magnitudle.com/size-it-up](https://magnitudle.com/size-it-up) (daily game only; needs `migration_add_size_it_up.sql`)
 
 Score submission only works for games that your backend supports (via `game_share_parsers` and `/api/share-parser/parse`). Wordle and Connections are supported by default; Pyramid Scheme, Quintumble, and Bracket City have parsers in `migration_add_new_games.sql` if you’ve run that migration.
 

@@ -412,6 +412,7 @@ const GAME_URLS = {
   'midi-crossword': 'https://www.nytimes.com/crosswords/game/midi',
   'pyramid-scheme': 'https://www.buzzfeed.com/pyramid-scheme',
   quintumble: 'https://quintumble.com/',
+  'size-it-up': 'https://magnitudle.com/size-it-up',
   'spelling-bee': 'https://www.nytimes.com/puzzles/spelling-bee',
   strands: 'https://www.nytimes.com/games/strands',
   waffle: 'https://wafflegame.net/daily',

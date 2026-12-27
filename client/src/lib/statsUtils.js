@@ -93,7 +93,8 @@ export function scoreLabel(value, game) {
 }
 
 // Hover text for one score on a board: the raw score when a handicap changed it,
-// and any details saved with it (Keyword mistakes, Quintumble hints, Bracket City wrong guesses).
+// and any details saved with it (Keyword mistakes, Quintumble hints, Bracket City wrong guesses,
+// Size It Up round scores).
 // s: { score, adjusted?, details? }. Returns lines to join, possibly empty.
 export function scoreHoverLines(s, game) {
   const lines = []
@@ -107,6 +108,8 @@ export function scoreHoverLines(s, game) {
   if (d.wrong_guesses != null) lines.push(`${d.wrong_guesses} wrong ${d.wrong_guesses === 1 ? 'guess' : 'guesses'}`)
   if (d.clues_peeked != null) lines.push(`${d.clues_peeked} ${d.clues_peeked === 1 ? 'clue' : 'clues'} peeked`)
   if (d.answers_revealed != null) lines.push(`${d.answers_revealed} ${d.answers_revealed === 1 ? 'answer' : 'answers'} revealed`)
+  const rounds = [1, 2, 3, 4, 5].map((i) => d['round_' + i]).filter((n) => n != null)
+  if (rounds.length) lines.push(`Rounds: ${rounds.join(' · ')}`)
   if (d.time != null && game?.slug === 'quintumble') {
     lines.push(`Time: ${Math.floor(d.time / 60)}:${String(d.time % 60).padStart(2, '0')}`)
   }

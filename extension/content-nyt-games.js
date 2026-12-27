@@ -4,6 +4,7 @@
 (function () {
   // Each entry: { pathPrefix, slug } for NYT, or { host, pathPrefix, slug } for other sites.
   // host is matched as hostname === host || hostname.endsWith('.' + host)
+  // exact: true matches pathPrefix itself only, not pages under it.
   const GAME_PAGES = [
     // NYT (path-only; script only runs on nytimes.com)
     { pathPrefix: '/games/wordle', slug: 'wordle' },
@@ -27,6 +28,8 @@
     { host: 'games.washingtonpost.com', pathPrefix: '/keyword', slug: 'keyword' },
     { host: 'games.washingtonpost.com', pathPrefix: '/games/keyword', slug: 'keyword' },
     { host: 'quintumble.com', pathPrefix: '/', slug: 'quintumble' },
+    // Magnitudle: only the daily game, not /size-it-up/what-if, /pop-culture, /geography
+    { host: 'magnitudle.com', pathPrefix: '/size-it-up', slug: 'size-it-up', exact: true },
   ];
 
   function getGameSlug() {
@@ -42,7 +45,7 @@
     }
     const path = (pathname || '').replace(/\/$/, '') || '/';
     for (const entry of GAME_PAGES) {
-      let pathMatch = path === entry.pathPrefix || (entry.pathPrefix !== '/' && path.startsWith(entry.pathPrefix + '/'));
+      let pathMatch = path === entry.pathPrefix || (!entry.exact && entry.pathPrefix !== '/' && path.startsWith(entry.pathPrefix + '/'));
       if (entry.pathContains) pathMatch = pathMatch && path.indexOf(entry.pathContains) !== -1;
       if (entry.host) {
         const hostMatch = hostname === entry.host || hostname.endsWith('.' + entry.host);
@@ -69,6 +72,8 @@
     if (/🎯\s*\d+/.test(t) || /Quintumble/i.test(t)) return true;
     // Bracket City: "Total Score: 98.0"
     if (/Total Score:\s*[\d.]+/i.test(t) || /Bracket City/i.test(t)) return true;
+    // Size It Up: "Size It Up #140" ... "Score: 374/500"
+    if (/Size It Up\s*#\d+/i.test(t) || /Score:\s*\d{1,3}\s*\/\s*500/i.test(t)) return true;
     // Keyword: time + errors or game name
     if (/Keyword/i.test(t) && /\d+/.test(t)) return true;
     return false;
@@ -279,6 +284,9 @@
       const panel = document.getElementById('gameOverContainer');
       return !!(panel && panel.classList.contains('visible') && tryGetQuintumbleShareText());
     }
+
+    // Size It Up: once the final total out of 500 is on screen
+    if (slug === 'size-it-up') return tryGetSizeItUpShareText() != null;
 
     // Crosswords: solved state comes from NYT's own stats API (checked in the background, cached)
     if (CROSSWORD_TYPES[slug]) {
@@ -526,6 +534,32 @@
     }
   }
 
+  // ---- Size It Up (Magnitudle) ----
+  // Share text: "Size It Up #140\n\nScore: 374/500\n\n🟥🟥🟥🟥⬜ 75\n..." (one line per round).
+  // The results screen shows only the total, as "374" over "(OUT OF 500)"; the round scores
+  // are only in the share text. page-share-capture.js passes along what the game copies or
+  // shares when the player clicks Share, so a Share click first gets the rounds saved too.
+  // Without one, the total from the results screen is sent in the same format, so the
+  // server parses it the same way.
+  let sizeItUpShare = null;
+  window.addEventListener('message', function (e) {
+    if (e.source !== window || !e.data || e.data.source !== 'geniusness-share') return;
+    if (typeof e.data.text !== 'string' || !/^\s*Size It Up #\d+/m.test(e.data.text)) return;
+    sizeItUpShare = e.data.text;
+    console.log('[Geniusness] Captured Size It Up share text');
+    maybeShowButton();
+  });
+
+  function tryGetSizeItUpShareText() {
+    if (sizeItUpShare && /Score:\s*\d{1,3}\s*\/\s*500/i.test(sizeItUpShare)) return sizeItUpShare;
+    const text = (document.body && document.body.innerText) || '';
+    const share = text.match(/Size It Up\s*#\d+[\s\S]{0,40}?Score:\s*\d{1,3}\s*\/\s*500[^\n]*(?:\s*\n[^\S\n]*[🟥⬜]+[^\S\n]+\d{1,3})*/u);
+    if (share) return share[0];
+    const total = text.match(/^\s*(\d{1,3})\s*\n\s*\(out of 500\)/im) || text.match(/\b(\d{1,3})\s*\/\s*500\b/);
+    if (!total || parseInt(total[1], 10) > 500) return null;
+    return 'Size It Up\nScore: ' + total[1] + '/500';
+  }
+
   // ---- NYT Crosswords (daily, mini, midi) ----
   // NYT's name for each puzzle, used in its URLs (/crosswords/game/mini) and its API.
   const CROSSWORD_TYPES = { crossword: 'daily', 'mini-crossword': 'mini', 'midi-crossword': 'midi' };
@@ -721,6 +755,8 @@
         shareText = tryGetKeywordFromDOM();
       } else if (slug === 'quintumble') {
         shareText = tryGetQuintumbleShareText();
+      } else if (slug === 'size-it-up') {
+        shareText = tryGetSizeItUpShareText();
       } else if (slug === 'bracket-city') {
         const result = readBracketCityResult();
         shareText = result && bracketCityShareText(result);
@@ -845,7 +881,7 @@
     // Connections/Spelling Bee often hide the results (class/style) without removing nodes; re-check periodically so the button disappears when leaving results.
     setInterval(function () {
       const slug = getGameSlug();
-      if ((slug === 'connections' || slug === 'spelling-bee') && document.getElementById('geniusness-extension-root')) {
+      if ((slug === 'connections' || slug === 'spelling-bee' || slug === 'size-it-up') && document.getElementById('geniusness-extension-root')) {
         maybeShowButton();
       }
     }, 1500);
