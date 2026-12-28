@@ -47,7 +47,14 @@
     }
     button.secondary {
       background: #666;
-      margin-left: 8px;
+    }
+    .advanced {
+      margin-top: 14px;
+      font-size: 13px;
+    }
+    .advanced summary {
+      cursor: pointer;
+      color: #666;
     }
     .status {
       margin-top: 12px;
@@ -75,16 +82,17 @@
 </head>
 <body>
   <h2>Geniusness Score Capture</h2>
-  <label for="api-url">API base URL</label>
-  <input id="api-url" type="text" placeholder="https://api.example.com or http://localhost:3000">
-  <p class="hint">Your Geniusness backend URL (no trailing slash).</p>
+  <button id="open-app">Open Geniusness & connect</button>
 
-  <label for="app-origin">App origin (optional)</label>
-  <input id="app-origin" type="text" placeholder="https://app.example.com or http://localhost:5173">
-  <p class="hint">Where your Geniusness app is hosted. Used when connecting from the app.</p>
-
-  <button id="save">Save</button>
-  <button id="open-app" class="secondary">Open app & connect</button>
+  <details class="advanced">
+    <summary>Advanced (local development)</summary>
+    <label for="api-url">API base URL</label>
+    <input id="api-url" type="text" placeholder="https://geniusness.onrender.com">
+    <label for="app-origin">App origin</label>
+    <input id="app-origin" type="text" placeholder="https://geniusness.onrender.com">
+    <p class="hint">Leave blank to use https://geniusness.onrender.com. Only Geniusness and localhost (unpacked dev copy) are allowed.</p>
+    <button id="save" class="secondary">Save</button>
+  </details>
 
   <div id="status" class="status disconnected">Not connected</div>
   <div class="connect-step">

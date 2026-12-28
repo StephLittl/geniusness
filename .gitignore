@@ -29,3 +29,4 @@ yarn-error.log*
 
 # Generated from extension/ at build time
 client/public/geniusness-extension.zip
+geniusness-extension-store.zip

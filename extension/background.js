@@ -9,6 +9,24 @@ const STORAGE_KEYS = {
   REFRESH_TOKEN: 'geniusness_refresh_token',
 };
 
+// Used when nothing has been saved yet (fresh install from the Chrome Web Store)
+const DEFAULT_ORIGIN = 'https://geniusness.onrender.com';
+
+// True if url is on a host the manifest's host_permissions allow, such as
+// https://geniusness.onrender.com/* (and http://localhost:*/* in the dev build).
+// Credentials and scores are only ever sent to, or accepted from, these hosts.
+function isAllowedOrigin(url) {
+  let u;
+  try { u = new URL(url); } catch (_) { return false; }
+  return (chrome.runtime.getManifest().host_permissions || []).some((pattern) => {
+    const m = pattern.match(/^(https?):\/\/([^/:]+)(?::(\*|\d+))?\//);
+    if (!m) return false;
+    const [, scheme, host, port] = m;
+    if (u.protocol !== scheme + ':' || u.hostname !== host) return false;
+    return port === '*' || u.port === (port || '');
+  });
+}
+
 async function getStorage() {
   const result = await chrome.storage.sync.get([
     STORAGE_KEYS.API_BASE_URL,
@@ -18,8 +36,8 @@ async function getStorage() {
     STORAGE_KEYS.REFRESH_TOKEN,
   ]);
   return {
-    apiBaseUrl: (result[STORAGE_KEYS.API_BASE_URL] || '').replace(/\/$/, ''),
-    appOrigin: (result[STORAGE_KEYS.APP_ORIGIN] || '').replace(/\/$/, ''),
+    apiBaseUrl: (result[STORAGE_KEYS.API_BASE_URL] || DEFAULT_ORIGIN).replace(/\/$/, ''),
+    appOrigin: (result[STORAGE_KEYS.APP_ORIGIN] || DEFAULT_ORIGIN).replace(/\/$/, ''),
     userId: result[STORAGE_KEYS.USER_ID] || null,
     accessToken: result[STORAGE_KEYS.ACCESS_TOKEN] || null,
     refreshToken: result[STORAGE_KEYS.REFRESH_TOKEN] || null,
@@ -33,6 +51,9 @@ const RECONNECT_ERROR = 'Session expired. Open Geniusness and connect the extens
 async function apiFetch(path, options = {}) {
   const { apiBaseUrl, accessToken, refreshToken } = await getStorage();
   if (!accessToken) throw new Error(RECONNECT_ERROR);
+  if (!isAllowedOrigin(apiBaseUrl)) {
+    throw new Error(`The API URL ${apiBaseUrl} isn't allowed. Reset it in the extension popup.`);
+  }
 
   const send = (token) =>
     fetch(`${apiBaseUrl}${path}`, {
@@ -78,7 +99,7 @@ async function getGameIdBySlug(slug) {
   return game ? game.gameid : null;
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GENIUSNESS_SUBMIT_SCORE') {
     const { shareText, gameSlug, date } = message.payload || {};
     (async () => {
@@ -132,6 +153,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === 'GENIUSNESS_SAVE_CONNECT') {
     const { apiBaseUrl, appOrigin, userId, accessToken, refreshToken } = message.payload || {};
+    // Only the Geniusness app may connect, and only to Geniusness servers
+    if (sender.id !== chrome.runtime.id || !sender.url || !isAllowedOrigin(sender.url)) {
+      sendResponse({ ok: false, error: 'Connect is only accepted from the Geniusness app.' });
+      return false;
+    }
+    if ((apiBaseUrl && !isAllowedOrigin(apiBaseUrl)) || (appOrigin && !isAllowedOrigin(appOrigin))) {
+      sendResponse({ ok: false, error: 'That server is not allowed by this extension.' });
+      return false;
+    }
     (async () => {
       try {
         const toSet = {};
@@ -146,11 +176,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse({ ok: false, error: e.message });
       }
     })();
-    return true;
-  }
-
-  if (message.type === 'GENIUSNESS_GET_STORAGE') {
-    getStorage().then((s) => sendResponse(s));
     return true;
   }
 

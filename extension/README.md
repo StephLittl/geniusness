@@ -19,7 +19,7 @@ Do these in order. You need the app and API running on your machine first.
    - The extension icon should appear in the toolbar.
 
 3. **Configure the extension**
-   - Click the extension icon → popup opens.
+   - Click the extension icon → popup opens → open **Advanced (local development)**.
    - **API base URL:** `http://localhost:3000`
    - **App origin:** `http://localhost:5173`
    - Click **Save**.
@@ -62,7 +62,17 @@ If the extension can’t read the clipboard, it will ask you to paste the share 
 
 After loading, the extension icon appears in the toolbar. Click it to set the API URL and App origin.
 
+## Publishing to the Chrome Web Store
+
+1. Raise `"version"` in `manifest.json` (e.g. 1.1.0 → 1.1.1). The store rejects an upload that reuses a version.
+2. From the repo root: `npm run zip-extension-store` → `geniusness-extension-store.zip` (localhost entries removed).
+3. In the developer dashboard, open the item → **Package** → upload the zip → **Submit for review**. Installed copies update automatically once it's approved.
+
+Keep `localhost` in `manifest.json` itself: the unpacked dev copy needs it, and the store build strips it.
+
 ## Popup settings
+
+These live under **Advanced** in the popup. Leave them blank to use https://geniusness.onrender.com; only that and localhost are accepted.
 
 - **API base URL**: Your Geniusness backend (e.g. `http://localhost:3000`). No trailing slash.
 - **App origin**: Where your Geniusness web app is hosted (e.g. `http://localhost:5173`). Used when you click “Open app & connect” so the extension can receive your credentials from the app.

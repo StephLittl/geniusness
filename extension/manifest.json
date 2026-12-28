@@ -2,16 +2,18 @@
   "manifest_version": 3,
   "name": "Geniusness Score Capture",
   "description": "Capture puzzle scores from NYT Games and send them to your Geniusness league.",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "permissions": [
-    "storage",
-    "activeTab",
-    "scripting"
+    "storage"
   ],
   "host_permissions": [
-    "https://www.nytimes.com/*",
-    "http://localhost:*/*",
-    "https://*/*"
+    "https://geniusness.onrender.com/*",
+    "http://localhost:*/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -32,23 +34,40 @@
         "https://magnitudle.com/*",
         "https://www.magnitudle.com/*"
       ],
-      "js": ["content-nyt-games.js"],
+      "js": [
+        "content-nyt-games.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     },
     {
-      "matches": ["https://magnitudle.com/*", "https://www.magnitudle.com/*"],
-      "js": ["page-share-capture.js"],
+      "matches": [
+        "https://magnitudle.com/*",
+        "https://www.magnitudle.com/*"
+      ],
+      "js": [
+        "page-share-capture.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["content-connect.js"],
+      "matches": [
+        "https://geniusness.onrender.com/*",
+        "http://localhost:*/*"
+      ],
+      "js": [
+        "content-connect.js"
+      ],
       "run_at": "document_idle"
     }
   ],
   "action": {
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   }
 }

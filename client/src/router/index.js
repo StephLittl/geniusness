@@ -22,7 +22,8 @@ const routes = [
   { path: '/leagues/create', component: LeagueStart },
   { path: '/stats', component: Stats },
   { path: '/stats/:gameId', component: () => import('../views/StatsGame.vue') },
-  { path: '/connect-extension', component: ConnectExtension }
+  { path: '/connect-extension', component: ConnectExtension },
+  { path: '/privacy', component: () => import('../views/Privacy.vue') }
 ]
 
 const router = createRouter({

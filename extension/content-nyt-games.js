@@ -455,6 +455,7 @@
     if (CROSSWORD_TYPES[slug]) return crosswordScoreDate();
     if (slug === 'bracket-city') return bracketCityPuzzleDate((document.body && document.body.innerText) || '');
     if (slug === 'quintumble') return shortDateToIso(shareText);
+    if (slug === 'size-it-up') return sizeItUpRounds && sizeItUpRounds.puzzleDate;
     return nytSavedPuzzleDate(slug);
   }
 
@@ -536,22 +537,38 @@
 
   // ---- Size It Up (Magnitudle) ----
   // Share text: "Size It Up #140\n\nScore: 374/500\n\n🟥🟥🟥🟥⬜ 75\n..." (one line per round).
-  // The results screen shows only the total, as "374" over "(OUT OF 500)"; the round scores
-  // are only in the share text. page-share-capture.js passes along what the game copies or
-  // shares when the player clicks Share, so a Share click first gets the rounds saved too.
-  // Without one, the total from the results screen is sent in the same format, so the
-  // server parses it the same way.
+  // The results screen shows only the total, as "374" over "(OUT OF 500)". The round scores
+  // come from page-share-capture.js, which passes them along from the game's own server
+  // replies when a puzzle is finished or a finished one is loaded (with the puzzle date), and
+  // passes the share text when the player clicks Share. Either way the server gets share text
+  // in the game's format. With neither, the total from the results screen is sent alone.
   let sizeItUpShare = null;
+  let sizeItUpRounds = null; // { rounds: [75, 40, 80, 100, 79], total, puzzleDate }
   window.addEventListener('message', function (e) {
-    if (e.source !== window || !e.data || e.data.source !== 'geniusness-share') return;
-    if (typeof e.data.text !== 'string' || !/^\s*Size It Up #\d+/m.test(e.data.text)) return;
-    sizeItUpShare = e.data.text;
-    console.log('[Geniusness] Captured Size It Up share text');
+    if (e.source !== window || !e.data) return;
+    if (e.data.source === 'geniusness-size-it-up' && Array.isArray(e.data.rounds) && e.data.rounds.length === 5) {
+      sizeItUpRounds = { rounds: e.data.rounds, total: e.data.total, puzzleDate: e.data.puzzleDate || null };
+      console.log('[Geniusness] Size It Up ' + (sizeItUpRounds.puzzleDate || '') + ' rounds: ' + sizeItUpRounds.rounds.join(', '));
+    } else if (e.data.source === 'geniusness-share' && typeof e.data.text === 'string' && /^\s*Size It Up #\d+/m.test(e.data.text)) {
+      sizeItUpShare = e.data.text;
+      console.log('[Geniusness] Captured Size It Up share text');
+    } else {
+      return;
+    }
     maybeShowButton();
   });
 
+  /** One round line as the game's share text has it: "🟥🟥🟥🟥⬜ 75". */
+  function sizeItUpRoundLine(points) {
+    const filled = Math.round(points / 20);
+    return '🟥'.repeat(filled) + '⬜'.repeat(5 - filled) + ' ' + points;
+  }
+
   function tryGetSizeItUpShareText() {
     if (sizeItUpShare && /Score:\s*\d{1,3}\s*\/\s*500/i.test(sizeItUpShare)) return sizeItUpShare;
+    if (sizeItUpRounds) {
+      return 'Size It Up\n\nScore: ' + sizeItUpRounds.total + '/500\n\n' + sizeItUpRounds.rounds.map(sizeItUpRoundLine).join('\n');
+    }
     const text = (document.body && document.body.innerText) || '';
     const share = text.match(/Size It Up\s*#\d+[\s\S]{0,40}?Score:\s*\d{1,3}\s*\/\s*500[^\n]*(?:\s*\n[^\S\n]*[🟥⬜]+[^\S\n]+\d{1,3})*/u);
     if (share) return share[0];

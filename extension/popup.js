@@ -5,6 +5,9 @@ const STORAGE_KEYS = {
   ACCESS_TOKEN: 'geniusness_access_token',
 };
 
+// Same default as background.js
+const DEFAULT_ORIGIN = 'https://geniusness.onrender.com';
+
 document.addEventListener('DOMContentLoaded', async () => {
   const apiInput = document.getElementById('api-url');
   const appInput = document.getElementById('app-origin');
@@ -21,11 +24,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   apiInput.value = (stored[STORAGE_KEYS.API_BASE_URL] || '').replace(/\/$/, '');
   appInput.value = (stored[STORAGE_KEYS.APP_ORIGIN] || '').replace(/\/$/, '');
   const userId = stored[STORAGE_KEYS.USER_ID];
-  if (userId) {
+  const connected = !!(userId && stored[STORAGE_KEYS.ACCESS_TOKEN]);
+  if (connected) {
     statusEl.textContent = 'Connected (user linked)';
     statusEl.className = 'status connected';
   } else {
-    statusEl.textContent = 'Not connected – connect from the app';
+    statusEl.textContent = 'Not connected – click “Open Geniusness & connect”';
     statusEl.className = 'status disconnected';
   }
 
@@ -36,14 +40,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       [STORAGE_KEYS.API_BASE_URL]: apiBaseUrl || '',
       [STORAGE_KEYS.APP_ORIGIN]: appOrigin || '',
     });
-    statusEl.textContent = apiBaseUrl ? 'Settings saved' : 'Settings cleared';
-    statusEl.className = 'status ' + (userId ? 'connected' : 'disconnected');
+    statusEl.textContent = apiBaseUrl || appOrigin ? 'Settings saved' : 'Using the default Geniusness server';
+    statusEl.className = 'status ' + (connected ? 'connected' : 'disconnected');
   });
 
   openAppBtn.addEventListener('click', () => {
-    const appOrigin = (appInput.value || '').trim().replace(/\/$/, '');
-    const url = appOrigin ? `${appOrigin}/connect-extension` : null;
-    if (url) chrome.tabs.create({ url });
-    else chrome.tabs.create({ url: 'https://www.nytimes.com/games/wordle' });
+    const appOrigin = (appInput.value || '').trim().replace(/\/$/, '') || DEFAULT_ORIGIN;
+    chrome.tabs.create({ url: `${appOrigin}/connect-extension` });
   });
 });
