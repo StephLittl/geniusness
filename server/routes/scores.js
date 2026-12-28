@@ -196,14 +196,21 @@ module.exports = function (supabase) {
 
   router.get('/today/:userId', requireSelf, async (req, res) => {
     const { userId } = req.params;
-    // Get today's date in Eastern time zone
+    // Today (Eastern) unless ?date= names yesterday or tomorrow, the days a score can still be saved for
     const today = getEasternDate();
-    
+    let date = today;
+    if (req.query.date != null) {
+      if (![addDays(today, -1), today, addDays(today, 1)].includes(req.query.date)) {
+        return res.status(400).json({ error: 'Date must be yesterday, today or tomorrow' });
+      }
+      date = req.query.date;
+    }
+
     const { data: scores, error } = await supabase
       .from('scores')
       .select('id, user_id, game_id, date, score')
       .eq('user_id', userId)
-      .eq('date', today);
+      .eq('date', date);
     if (error) {
       return res.status(400).json({ error: error.message });
     }

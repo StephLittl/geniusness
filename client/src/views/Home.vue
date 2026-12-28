@@ -1,7 +1,32 @@
 <template>
   <div class="home-page">
     <div class="main-content">
-      <h1 class="page-title">Daily Scores</h1>
+      <div class="title-row">
+        <h1 class="page-title">Daily Scores</h1>
+        <!-- Scores can be saved for yesterday, today or tomorrow, so the arrows stop there -->
+        <div class="day-nav" role="group" aria-label="Choose the day to enter scores for">
+          <button
+            type="button"
+            class="day-arrow"
+            :disabled="dayOffset <= -1"
+            @click="changeDay(-1)"
+            aria-label="Previous day"
+            title="Previous day"
+          >‹</button>
+          <span class="day-label" :class="{ 'not-today': dayOffset !== 0 }" aria-live="polite">
+            <strong>{{ dayName }}</strong>
+            <span class="day-date">{{ dayDateLabel }}</span>
+          </span>
+          <button
+            type="button"
+            class="day-arrow"
+            :disabled="dayOffset >= 1"
+            @click="changeDay(1)"
+            aria-label="Next day"
+            title="Next day"
+          >›</button>
+        </div>
+      </div>
 
       <!-- Placeholder cards the same size as the real ones, so nothing jumps when data arrives -->
       <section v-if="loading" class="daily-scores" aria-busy="true" aria-label="Loading your games">
@@ -21,7 +46,7 @@
           <template v-else>
           <!-- Games already scored today shrink to a chip; Re-enter turns one back into a full card -->
           <div v-if="doneGames.length" class="done-games">
-            <span v-if="pendingGames.length" class="done-label">Done today</span>
+            <span v-if="pendingGames.length" class="done-label">Done {{ dayOffset === 0 ? 'today' : dayName.toLowerCase() }}</span>
             <div
               v-for="game in doneGames"
               :key="game.gameid"
@@ -47,7 +72,7 @@
                 <div class="game-header">
                   <label>{{ game.name }}</label>
                   <span
-                    v-if="game.slug === 'wordle' && startingWord"
+                    v-if="game.slug === 'wordle' && startingWord && dayOffset === 0"
                     class="starting-word"
                     :title="`Today's starting word for ${startingWordLeague}`"
                   >Start: <strong>{{ startingWord }}</strong></span>
@@ -426,6 +451,8 @@ export default {
       leagues: [],
       userGames: [],
       todayScores: [],
+      // Day the cards show and save to: -1 yesterday, 0 today, 1 tomorrow
+      dayOffset: 0,
       loading: true,
       scoreForms: {},
       reenteringGame: null,
@@ -443,6 +470,17 @@ export default {
     return { store, user }
   },
   computed: {
+    // YYYY-MM-DD (Eastern) of the day being shown
+    selectedDate() {
+      return this.addDays(this.getEasternDate(), this.dayOffset)
+    },
+    dayName() {
+      return { '-1': 'Yesterday', 0: 'Today', 1: 'Tomorrow' }[this.dayOffset]
+    },
+    dayDateLabel() {
+      const [y, m, d] = this.selectedDate.split('-').map(Number)
+      return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+    },
     displayedLeagues() {
       return (this.leagues || []).filter(l => (l.name || '').toLowerCase() !== 'personal')
     },
@@ -516,14 +554,17 @@ export default {
     // silent: refresh in place (after saving a score) without swapping the page for placeholders
     async loadData({ silent = false } = {}) {
       if (!silent) this.loading = true
+      const requestedDate = this.selectedDate
       try {
         const [leaguesRes, gamesRes, scoresRes, startingWordRes] = await Promise.all([
           axios.get('/api/league/my', { params: { userId: this.store.user.id } }),
           axios.get(`/api/user-games/${this.store.user.id}`),
-          axios.get(`/api/scores/today/${this.store.user.id}`),
+          axios.get(`/api/scores/today/${this.store.user.id}`, { params: { date: this.selectedDate } }),
           // The starting word is optional: if it fails, still show the rest of the page
           axios.get('/api/league/starting-word/today').catch(() => ({ data: {} }))
         ])
+        // The arrows were clicked again while this was loading: the newer request fills the page
+        if (requestedDate !== this.selectedDate) return
         this.leagues = leaguesRes.data.leagues || []
         this.userGames = gamesRes.data.games || []
         this.todayScores = scoresRes.data.scores || []
@@ -661,11 +702,10 @@ export default {
       }
       
       try {
-        const today = this.getEasternDate()
         await axios.post('/api/scores/daily', {
           user_id: this.store.user.id,
           game_id: gameId,
-          date: today,
+          date: this.selectedDate,
           score: scoreNum,
           details
         })
@@ -706,11 +746,10 @@ export default {
           alert('Could not extract score from share text')
           return
         }
-        const today = this.getEasternDate()
         await axios.post('/api/scores/daily', {
           user_id: this.store.user.id,
           game_id: gameId,
-          date: today,
+          date: this.selectedDate,
           score: score,
           details: res.data.details || null
         })
@@ -842,11 +881,10 @@ export default {
         }
       }
       try {
-        const today = this.getEasternDate()
         await axios.post('/api/scores/daily', {
           user_id: this.store.user.id,
           game_id: gameId,
-          date: today,
+          date: this.selectedDate,
           score: scoreNum,
           details
         })
@@ -856,6 +894,21 @@ export default {
         console.error('Score update error:', err)
         alert(err.response?.data?.error || 'Failed to update score')
       }
+    },
+    // Switch the cards to another day; half-entered forms belong to the old day, so start fresh
+    changeDay(delta) {
+      const next = Math.min(1, Math.max(-1, this.dayOffset + delta))
+      if (next === this.dayOffset) return
+      this.dayOffset = next
+      this.cancelReenter()
+      this.scoreForms = {}
+      this.loadData({ silent: true })
+    },
+    // YYYY-MM-DD plus or minus whole days, without time-zone drift
+    addDays(dateStr, days) {
+      const [y, m, d] = dateStr.split('-').map(Number)
+      const dt = new Date(Date.UTC(y, m - 1, d + days))
+      return dt.toISOString().slice(0, 10)
     },
     // Helper function to get today's date in Eastern time zone
     getEasternDate() {
@@ -909,9 +962,56 @@ export default {
   margin: 0;
   padding: 0;
 }
+.title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
 .page-title {
   font-size: 1.5rem;
-  margin-bottom: 1rem;
+  margin: 0;
+}
+.day-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.day-arrow {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid #c8d6cc;
+  border-radius: 50%;
+  background: #fff;
+  color: #2d5a3d;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.day-arrow:hover:not(:disabled) {
+  background: #eef4f0;
+}
+.day-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.day-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 6.5rem;
+  line-height: 1.2;
+  font-size: 0.9rem;
+}
+.day-label.not-today strong {
+  color: #b5651d;
+}
+.day-date {
+  font-size: 0.75rem;
+  color: #666;
 }
 .starting-word {
   font-size: 0.8rem;
