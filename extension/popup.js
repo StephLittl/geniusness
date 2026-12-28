@@ -21,8 +21,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     STORAGE_KEYS.USER_ID,
     STORAGE_KEYS.ACCESS_TOKEN,
   ]);
-  apiInput.value = (stored[STORAGE_KEYS.API_BASE_URL] || '').replace(/\/$/, '');
-  appInput.value = (stored[STORAGE_KEYS.APP_ORIGIN] || '').replace(/\/$/, '');
+  // Show only addresses the extension will actually use (an old localhost one is ignored)
+  const shown = (saved) => {
+    const url = (saved || '').replace(/\/$/, '');
+    return url.startsWith(DEFAULT_ORIGIN) ? url : '';
+  };
+  apiInput.value = shown(stored[STORAGE_KEYS.API_BASE_URL]);
+  appInput.value = shown(stored[STORAGE_KEYS.APP_ORIGIN]);
   const userId = stored[STORAGE_KEYS.USER_ID];
   const connected = !!(userId && stored[STORAGE_KEYS.ACCESS_TOKEN]);
   if (connected) {

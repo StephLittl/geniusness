@@ -12,8 +12,7 @@
     "storage"
   ],
   "host_permissions": [
-    "https://geniusness.onrender.com/*",
-    "http://localhost:*/*"
+    "https://geniusness.onrender.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -53,8 +52,7 @@
     },
     {
       "matches": [
-        "https://geniusness.onrender.com/*",
-        "http://localhost:*/*"
+        "https://geniusness.onrender.com/*"
       ],
       "js": [
         "content-connect.js"

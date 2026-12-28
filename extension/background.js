@@ -13,7 +13,7 @@ const STORAGE_KEYS = {
 const DEFAULT_ORIGIN = 'https://geniusness.onrender.com';
 
 // True if url is on a host the manifest's host_permissions allow, such as
-// https://geniusness.onrender.com/* (and http://localhost:*/* in the dev build).
+// https://geniusness.onrender.com/*.
 // Credentials and scores are only ever sent to, or accepted from, these hosts.
 function isAllowedOrigin(url) {
   let u;
@@ -35,9 +35,15 @@ async function getStorage() {
     STORAGE_KEYS.ACCESS_TOKEN,
     STORAGE_KEYS.REFRESH_TOKEN,
   ]);
+  // A saved address the manifest no longer allows (such as an old localhost one) is
+  // ignored, so the extension goes back to the Geniusness server.
+  const pick = (saved) => {
+    const url = (saved || '').replace(/\/$/, '');
+    return url && isAllowedOrigin(url) ? url : DEFAULT_ORIGIN;
+  };
   return {
-    apiBaseUrl: (result[STORAGE_KEYS.API_BASE_URL] || DEFAULT_ORIGIN).replace(/\/$/, ''),
-    appOrigin: (result[STORAGE_KEYS.APP_ORIGIN] || DEFAULT_ORIGIN).replace(/\/$/, ''),
+    apiBaseUrl: pick(result[STORAGE_KEYS.API_BASE_URL]),
+    appOrigin: pick(result[STORAGE_KEYS.APP_ORIGIN]),
     userId: result[STORAGE_KEYS.USER_ID] || null,
     accessToken: result[STORAGE_KEYS.ACCESS_TOKEN] || null,
     refreshToken: result[STORAGE_KEYS.REFRESH_TOKEN] || null,
@@ -55,8 +61,15 @@ async function apiFetch(path, options = {}) {
     throw new Error(`The API URL ${apiBaseUrl} isn't allowed. Reset it in the extension popup.`);
   }
 
+  // fetch() only throws ("Failed to fetch") when the server can't be reached at all.
+  // Say which address it was.
+  const reach = (url, opts) =>
+    fetch(url, opts).catch(() => {
+      throw new Error(`Couldn't reach ${apiBaseUrl}. Check your connection and try again.`);
+    });
+
   const send = (token) =>
-    fetch(`${apiBaseUrl}${path}`, {
+    reach(`${apiBaseUrl}${path}`, {
       ...options,
       headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
     });
@@ -65,7 +78,7 @@ async function apiFetch(path, options = {}) {
   if (res.status !== 401) return res;
 
   if (refreshToken) {
-    const refreshRes = await fetch(`${apiBaseUrl}/api/auth/refresh`, {
+    const refreshRes = await reach(`${apiBaseUrl}/api/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),

@@ -6,6 +6,8 @@ Capture puzzle scores from **NYT Games** (Wordle, Connections, Strands, etc.) an
 
 ## Get it working locally (step-by-step)
 
+> These steps need localhost added back to `manifest.json` first. See “Publishing to the Chrome Web Store” below.
+
 Do these in order. You need the app and API running on your machine first.
 
 1. **Start the app and API**
@@ -68,11 +70,11 @@ After loading, the extension icon appears in the toolbar. Click it to set the AP
 2. From the repo root: `npm run zip-extension-store` → `geniusness-extension-store.zip` (localhost entries removed).
 3. In the developer dashboard, open the item → **Package** → upload the zip → **Submit for review**. Installed copies update automatically once it's approved.
 
-Keep `localhost` in `manifest.json` itself: the unpacked dev copy needs it, and the store build strips it.
+The extension only talks to https://geniusness.onrender.com. To test against a local server, add `http://localhost:*/*` to `host_permissions` and to the `content-connect.js` matches in `manifest.json` for that session only, and take it out again afterwards. While it's there, connecting from the local app makes the extension send scores to localhost.
 
 ## Popup settings
 
-These live under **Advanced** in the popup. Leave them blank to use https://geniusness.onrender.com; only that and localhost are accepted.
+These live under **Advanced** in the popup. Leave them blank to use https://geniusness.onrender.com; only that server is accepted (a saved address the manifest doesn't allow is ignored).
 
 - **API base URL**: Your Geniusness backend (e.g. `http://localhost:3000`). No trailing slash.
 - **App origin**: Where your Geniusness web app is hosted (e.g. `http://localhost:5173`). Used when you click “Open app & connect” so the extension can receive your credentials from the app.
