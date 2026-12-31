@@ -425,6 +425,7 @@ import { useUserStore } from '../store/userStore'
 import { storeToRefs } from 'pinia'
 import axios from 'axios'
 import LeagueBoard from '../components/LeagueBoard.vue'
+import { formatScore as formatTime } from '../lib/statsUtils'
 
 // Where each game is played, keyed by slug
 const GAME_URLS = {
@@ -802,11 +803,7 @@ export default {
     },
     formatScore(score, slug) {
       const inputType = this.getInputType(slug)
-      if (inputType === 'time') {
-        const minutes = Math.floor(score / 60)
-        const seconds = score % 60
-        return `${minutes}:${String(seconds).padStart(2, '0')}`
-      }
+      if (inputType === 'time') return formatTime(Number(score), { slug })
       return score
     },
     async updateScore(gameId) {
