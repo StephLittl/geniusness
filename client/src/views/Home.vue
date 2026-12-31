@@ -549,7 +549,12 @@ export default {
   },
   methods: {
     gameUrl(slug) {
-      return GAME_URLS[slug] || null
+      const url = GAME_URLS[slug] || null
+      // The Geniusness extension reads this and types today's starting word into Wordle
+      if (url && slug === 'wordle' && this.startingWord && this.dayOffset === 0) {
+        return `${url}#geniusness-start=${encodeURIComponent(this.startingWord.toLowerCase())}`
+      }
+      return url
     },
     // silent: refresh in place (after saving a score) without swapping the page for placeholders
     async loadData({ silent = false } = {}) {

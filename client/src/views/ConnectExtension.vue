@@ -65,7 +65,7 @@ import { useUserStore } from '../store/userStore'
 const STORAGE_KEY = 'geniusness_extension_connected'
 
 // Change this whenever the extension changes (YYYY-MM-DD), so users know to re-download
-const EXTENSION_UPDATED = '2026-12-27'
+const EXTENSION_UPDATED = '2026-12-31'
 
 export default {
   name: 'ConnectExtension',

@@ -860,7 +860,55 @@
     }
   }
 
+  // Opened from the Geniusness home page as .../games/wordle#geniusness-start=crane:
+  // type the league's starting word into an empty board. Enter is left to the player.
+  function autofillWordleStartingWord() {
+    if (window.top !== window || getGameSlug() !== 'wordle') return;
+    const m = (window.location.hash || '').match(/geniusness-start=([a-z]{5})\b/i);
+    if (!m) return;
+    const word = m[1].toLowerCase();
+    console.log('[Geniusness] Autofill: starting word ' + word);
+    // Drop the hash so a reload doesn't type the word again
+    try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) {}
+
+    const started = Date.now();
+    (function attempt() {
+      if (Date.now() - started > 15000) {
+        console.log('[Geniusness] Autofill: gave up, board or keyboard not found (keys: ' + document.querySelectorAll('button[data-key]').length + ', tiles: ' + document.querySelectorAll('[data-testid="tile"]').length + ', dialog open: ' + !!document.querySelector('[role="dialog"]') + ')');
+        return;
+      }
+      // Welcome screen: press Play to reach the board
+      const play = document.querySelector('button[data-testid="Play"]');
+      if (play && play.offsetParent !== null) {
+        play.click();
+        return setTimeout(attempt, 500);
+      }
+      const keys = {};
+      document.querySelectorAll('button[data-key]').forEach(function (b) { keys[b.getAttribute('data-key').toLowerCase()] = b; });
+      const tiles = document.querySelectorAll('[data-testid="tile"]');
+      if (!keys.a || !tiles.length || document.querySelector('[role="dialog"]')) return setTimeout(attempt, 300);
+      // Only an untouched board: never add to a game already under way
+      const busy = Array.prototype.some.call(tiles, function (t) {
+        const state = t.getAttribute('data-state');
+        return (state && state !== 'empty') || (t.textContent || '').trim();
+      });
+      if (busy) {
+        console.log('[Geniusness] Autofill: board already has letters, not typing');
+        return;
+      }
+      console.log('[Geniusness] Autofill: typing ' + word);
+      let i = 0;
+      (function typeNext() {
+        if (i >= word.length) return;
+        const key = keys[word[i++]];
+        if (key) key.click();
+        setTimeout(typeNext, 60);
+      })();
+    })();
+  }
+
   function init() {
+    autofillWordleStartingWord();
     if (getGameSlug()) console.log('[Geniusness] Watching ' + getGameSlug() + ' on ' + window.location.href);
     function scheduleCheck() {
       maybeShowButton();
